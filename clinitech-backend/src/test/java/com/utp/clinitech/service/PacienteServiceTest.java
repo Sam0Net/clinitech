@@ -41,11 +41,14 @@ class PacienteServiceTest {
   @Mock
   private CurrentUserService currentUser;
 
+  @Mock
+  private AuditoriaService auditoriaService;
+
   private PacienteService pacienteService;
 
   @BeforeEach
   void setUp() {
-    pacienteService = new PacienteService(pacienteDAO, citaDAO, currentUser);
+    pacienteService = new PacienteService(pacienteDAO, citaDAO, currentUser, auditoriaService);
   }
 
   @Test

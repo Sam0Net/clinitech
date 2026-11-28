@@ -1,4 +1,5 @@
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
+import { ToastProvider } from './components/ToastProvider';
 import Layout from './components/Layout';
 import Login from './pages/Login';
 import Dashboard from './pages/Dashboard';
@@ -7,6 +8,8 @@ import ClinicalHistory from './pages/ClinicalHistory';
 import DoctorsManagement from './pages/DoctorsManagement';
 import UsersManagement from './pages/UsersManagement';
 import Reports from './pages/Reports';
+import AuditLog from './pages/AuditLog';
+import AiAssistant from './pages/AiAssistant';
 
 function ProtectedRoute() {
   const token = localStorage.getItem('clinitech_token');
@@ -35,47 +38,58 @@ function RoleRoute({ allowedRoles, children }) {
 
 export default function App() {
   return (
-    <BrowserRouter>
-      <Routes>
-        <Route path="/login" element={<Login />} />
-        <Route element={<ProtectedRoute />}>
-          <Route path="/" element={<DefaultHome />} />
-          <Route
-            path="/dashboard"
-            element={
-              <RoleRoute allowedRoles={['ADMIN', 'MEDICO', 'RECEPCIONISTA']}>
-                <Dashboard />
-              </RoleRoute>
-            }
-          />
-          <Route path="/appointments" element={<Appointments />} />
-          <Route path="/history" element={<ClinicalHistory />} />
-          <Route
-            path="/doctors"
-            element={
-              <RoleRoute allowedRoles={['ADMIN']}>
-                <DoctorsManagement />
-              </RoleRoute>
-            }
-          />
-          <Route
-            path="/users"
-            element={
-              <RoleRoute allowedRoles={['ADMIN']}>
-                <UsersManagement />
-              </RoleRoute>
-            }
-          />
-          <Route
-            path="/reports"
-            element={
-              <RoleRoute allowedRoles={['ADMIN']}>
-                <Reports />
-              </RoleRoute>
-            }
-          />
-        </Route>
-      </Routes>
-    </BrowserRouter>
+    <ToastProvider>
+      <BrowserRouter>
+        <Routes>
+          <Route path="/login" element={<Login />} />
+          <Route element={<ProtectedRoute />}>
+            <Route path="/" element={<DefaultHome />} />
+            <Route
+              path="/dashboard"
+              element={
+                <RoleRoute allowedRoles={['ADMIN', 'MEDICO', 'RECEPCIONISTA']}>
+                  <Dashboard />
+                </RoleRoute>
+              }
+            />
+            <Route path="/appointments" element={<Appointments />} />
+            <Route path="/history" element={<ClinicalHistory />} />
+            <Route path="/ai-assistant" element={<AiAssistant />} />
+            <Route
+              path="/doctors"
+              element={
+                <RoleRoute allowedRoles={['ADMIN']}>
+                  <DoctorsManagement />
+                </RoleRoute>
+              }
+            />
+            <Route
+              path="/users"
+              element={
+                <RoleRoute allowedRoles={['ADMIN']}>
+                  <UsersManagement />
+                </RoleRoute>
+              }
+            />
+            <Route
+              path="/reports"
+              element={
+                <RoleRoute allowedRoles={['ADMIN']}>
+                  <Reports />
+                </RoleRoute>
+              }
+            />
+            <Route
+              path="/audit"
+              element={
+                <RoleRoute allowedRoles={['ADMIN']}>
+                  <AuditLog />
+                </RoleRoute>
+              }
+            />
+          </Route>
+        </Routes>
+      </BrowserRouter>
+    </ToastProvider>
   );
 }

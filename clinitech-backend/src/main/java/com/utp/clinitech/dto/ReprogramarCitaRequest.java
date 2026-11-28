@@ -6,5 +6,5 @@ import jakarta.validation.constraints.NotNull; // Usado para garantizar la oblig
 
 // DTO para solicitar la reprogramación de una cita médica existente a un nuevo horario.
 public record ReprogramarCitaRequest(
-    @NotNull @Future OffsetDateTime fechaHora) { 
+    @NotNull(message = "La nueva fecha y hora son obligatorias") @Future(message = "La nueva fecha y hora deben ser futuras") OffsetDateTime fechaHora) {
 }

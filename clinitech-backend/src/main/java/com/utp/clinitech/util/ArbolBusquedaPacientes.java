@@ -16,6 +16,7 @@ public class ArbolBusquedaPacientes {
 
   private final ReentrantReadWriteLock rwLock = new ReentrantReadWriteLock();
   private Nodo raiz; // Nodo raíz del árbol, que representa el punto de entrada para todas las operaciones.
+  private int tamanio; // Contador en O(1) para evitar recorrer el árbol completo al consultar tamaño.
 
   public void insertar(Paciente paciente) {
     if (paciente == null || paciente.getDni() == null) { // Validación para asegurar que el paciente y su DNI no sean nulos antes de la inserción.
@@ -53,17 +54,15 @@ public class ArbolBusquedaPacientes {
     return Optional.empty();
   }
 
-  public boolean eliminar(String dni) { // Método que permite eliminar un paciente del árbol por su DNI de forma segura.
+  public boolean eliminar(String dni) { // Método que permite eliminar un paciente del árbol en un solo recorrido.
     if (dni == null) {
       return false;
     }
     rwLock.writeLock().lock();
     try {
-      if (buscarPorDniInterno(dni).isEmpty()) {
-        return false;
-      }
+      int tamanioPrevio = tamanio;
       raiz = eliminar(raiz, dni);
-      return true;
+      return tamanio < tamanioPrevio;
     } finally {
       rwLock.writeLock().unlock();
     }
@@ -102,10 +101,10 @@ public class ArbolBusquedaPacientes {
     }
   }
 
-  public int tamanio() { // Método que devuelve el número total de nodos.
+  public int tamanio() { // Método que devuelve el número total de nodos en O(1).
     rwLock.readLock().lock();
     try {
-      return contarNodos(raiz);
+      return tamanio;
     } finally {
       rwLock.readLock().unlock();
     }
@@ -124,6 +123,7 @@ public class ArbolBusquedaPacientes {
     rwLock.writeLock().lock();
     try {
       raiz = null;
+      tamanio = 0;
     } finally {
       rwLock.writeLock().unlock();
     }
@@ -131,6 +131,7 @@ public class ArbolBusquedaPacientes {
 
   private Nodo insertar(Nodo nodo, Paciente paciente) { // Método recursivo privado que inserta un paciente en el árbol, manteniendo la propiedad de búsqueda binaria.
     if (nodo == null) { // Si el nodo actual es nulo, significa que hemos encontrado la posición correcta para insertar el nuevo paciente.
+      tamanio++;
       return new Nodo(paciente);
     }
     int comparacion = paciente.getDni().compareTo(nodo.paciente.getDni()); // Compara el DNI del paciente a insertar con el DNI del paciente en el nodo actual para decidir la dirección de inserción.
@@ -156,8 +157,10 @@ public class ArbolBusquedaPacientes {
     } else {
       // Caso 1 y 2: 0 o 1 hijo
       if (nodo.izquierdo == null) {
+        tamanio--;
         return nodo.derecho;
       } else if (nodo.derecho == null) {
+        tamanio--;
         return nodo.izquierdo;
       }
       // Caso 3: 2 hijos - sucesor in-order (mínimo del subárbol derecho)
@@ -198,12 +201,6 @@ public class ArbolBusquedaPacientes {
     postOrden(nodo.izquierdo, result);
     postOrden(nodo.derecho, result);
     result.add(nodo.paciente);
-  }
-
-  private int contarNodos(Nodo nodo) { // Método recursivo privado que cuenta el número total de nodos (pacientes) en el árbol, sumando 1 por cada nodo visitado.
-    if (nodo == null)
-      return 0;
-    return 1 + contarNodos(nodo.izquierdo) + contarNodos(nodo.derecho);
   }
 
   private int calcularAltura(Nodo nodo) { // Método recursivo privado que calcula la altura del árbol, definida como el número de niveles desde la raíz hasta la hoja más profunda. La altura de un árbol vacío es 0.

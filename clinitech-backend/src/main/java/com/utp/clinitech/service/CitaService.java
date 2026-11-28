@@ -1,9 +1,14 @@
 package com.utp.clinitech.service;
 
+import java.time.Instant; // Instante absoluto en UTC para comparar horarios independientemente del offset
 import java.time.LocalDate; // Fecha local sin zona horaria
 import java.time.OffsetDateTime; // Fecha y hora con zona horaria
 import java.time.ZoneId; // Zona horaria específica
 import java.util.List; // Listas de objetos
+import java.util.Set; // Conjunto para búsqueda O(1) de instantes ocupados
+import java.util.regex.Matcher; // Extractor de horas HH:mm en el texto de horario
+import java.util.regex.Pattern; // Expresión regular para parsear horarios de atención
+import java.util.stream.Collectors; // Colectores de streams
 import java.util.stream.IntStream; // Stream de enteros para operaciones funcionales
 import org.springframework.http.HttpStatus; // Códigos de estado HTTP para respuestas
 import org.springframework.stereotype.Service; // Marca la clase como un servicio de Spring
@@ -21,7 +26,9 @@ import com.utp.clinitech.model.Medico; // Modelo de la entidad Medico
 import com.utp.clinitech.model.Paciente; // Modelo de la entidad Paciente
 import com.utp.clinitech.model.Usuario; // Modelo de la entidad Usuario
 import com.utp.clinitech.model.enums.EstadoCita; // Enum para los estados posibles de una cita
+import com.utp.clinitech.model.enums.ModuloAuditoria;
 import com.utp.clinitech.model.enums.PrioridadCita; // Enum para los niveles de prioridad de una cita
+import com.utp.clinitech.model.enums.ResultadoAuditoria;
 import com.utp.clinitech.model.enums.RolUsuario; // Enum para los roles posibles de un usuario
 import com.utp.clinitech.util.ColaPrioridad; // Clase para manejar la cola de prioridad de citas
 
@@ -29,17 +36,20 @@ import com.utp.clinitech.util.ColaPrioridad; // Clase para manejar la cola de pr
 @Transactional(readOnly = true)
 public class CitaService {
   private static final ZoneId CLINIC_ZONE = ZoneId.of("America/Lima"); // Define la zona horaria de la clínica
+  private static final Pattern HORA_PATTERN = Pattern.compile("(\\d{1,2}):(\\d{2})");
   private final CitaDAO citas; // Acceso a datos para la entidad Cita
   private final PacienteDAO pacientes; // Acceso a datos para la entidad Paciente
   private final MedicoService medicos; // Servicio para manejar la lógica de negocio relacionada con los médicos
   private final CurrentUserService currentUser; // Servicio para obtener información del usuario actual
+  private final AuditoriaService auditoria;
 
   // Constructor de la clase CitaService que inyecta las dependencias necesarias
-  public CitaService(CitaDAO citas, PacienteDAO pacientes, MedicoService medicos, CurrentUserService currentUser) {
+  public CitaService(CitaDAO citas, PacienteDAO pacientes, MedicoService medicos, CurrentUserService currentUser, AuditoriaService auditoria) {
     this.citas = citas;
     this.pacientes = pacientes;
     this.medicos = medicos;
     this.currentUser = currentUser;
+    this.auditoria = auditoria;
   }
 
   @Transactional
@@ -58,8 +68,10 @@ public class CitaService {
     if (pacienteId == null)
       throw new ApiException(HttpStatus.BAD_REQUEST, "Debe indicar un paciente");
     Medico medico = medicos.entidad(request.medicoId());
-    if (citas.existsByMedicoIdAndFechaHora(medico.getId(), request.fechaHora())) // Verifica si ya existe una cita para el médico en la fecha y hora especificadas. Si es así, lanza una excepción indicando que el horario seleccionado ya no está disponible.
+    if (citas.existsByMedicoIdAndFechaHoraAndEstadoNot(medico.getId(), request.fechaHora(), EstadoCita.CANCELADA))
       throw new ApiException(HttpStatus.CONFLICT, "El horario seleccionado ya no está disponible");
+    if (citas.existsByPacienteIdAndFechaHoraAndEstadoNot(pacienteId, request.fechaHora(), EstadoCita.CANCELADA))
+      throw new ApiException(HttpStatus.CONFLICT, "El paciente ya tiene otra cita programada en ese mismo horario");
 
     // Los pacientes no pueden autoasignarse prioridad de triaje; se asigna NORMAL por defecto.
     // Solo el personal administrativo (RECEPCIONISTA / ADMIN) puede asignar URGENTE.
@@ -69,7 +81,12 @@ public class CitaService {
 
     Cita cita = new Cita(pacientesEntidad(pacienteId), medico, request.fechaHora(), prioridad,
         request.motivoConsulta().trim()); // Crea una nueva instancia de la entidad Cita con los datos proporcionados en la solicitud.
-    return ApiMapper.cita(citas.save(cita));
+    Cita guardada = citas.save(cita);
+    auditoria.registrar(actor, ModuloAuditoria.CITAS, "CREAR_CITA", "Cita", guardada.getId(),
+        ResultadoAuditoria.EXITO,
+        "Cita agendada para " + guardada.getPaciente().nombreCompleto() + " con "
+            + guardada.getMedico().nombreCompleto() + " (prioridad " + guardada.getPrioridad() + ")");
+    return ApiMapper.cita(guardada);
   }
 
   // Lista las citas médicas según los parámetros proporcionados y el rol del usuario actual
@@ -86,10 +103,10 @@ public class CitaService {
       result = citas.findByMedicoIdOrderByFechaHoraDesc(actor.getMedico().getId());
     } else if (pacienteId != null)
       result = citas.findByPacienteIdOrderByFechaHoraDesc(pacienteId);
-    else if (medicoId != null) 
+    else if (medicoId != null)
       result = citas.findByMedicoIdOrderByFechaHoraDesc(medicoId);
     else
-      result = citas.findAll(); // Si no se proporcionan ni pacienteId ni medicoId, se obtienen todas las citas disponibles en el sistema.
+      result = citas.findAllByOrderByFechaHoraDesc(); // Lista todas las citas ordenadas de más reciente a más antigua sin N+1.
     return result.stream().map(ApiMapper::cita).toList();
   }
 
@@ -99,14 +116,18 @@ public class CitaService {
     Medico medico = medicos.entidad(medicoId);
     OffsetDateTime inicio = fecha.atStartOfDay(CLINIC_ZONE).toOffsetDateTime();
     OffsetDateTime fin = fecha.plusDays(1).atStartOfDay(CLINIC_ZONE).toOffsetDateTime();
-    List<OffsetDateTime> ocupados = citas.findByMedicoIdAndFechaHoraBetweenOrderByFechaHoraAsc(medicoId, inicio, fin)
+    Set<Instant> ocupados = citas.findByMedicoIdAndFechaHoraBetweenOrderByFechaHoraAsc(medicoId, inicio, fin)
         .stream()
-        .filter(c -> c.getEstado() != EstadoCita.CANCELADA).map(c -> c.getFechaHora()).toList(); 
+        .filter(c -> c.getEstado() != EstadoCita.CANCELADA)
+        .map(c -> c.getFechaHora().toInstant())
+        .collect(Collectors.toSet());
 
-    int[] rango = obtenerRangoSlots(medico.getHorarioAtencion()); 
+    int[] rango = obtenerRangoSlots(medico.getHorarioAtencion());
+    Instant ahora = Instant.now();
     return IntStream.range(rango[0], rango[1])
-        .mapToObj(i -> fecha.atTime(i / 2, i % 2 * 30).atZone(CLINIC_ZONE).toOffsetDateTime())
-        .filter(slot -> slot.isAfter(OffsetDateTime.now()) && !ocupados.contains(slot)).toList();
+        .mapToObj(i -> fecha.atTime(i / 2, (i % 2) * 30).atZone(CLINIC_ZONE).toOffsetDateTime())
+        .filter(slot -> slot.toInstant().isAfter(ahora) && !ocupados.contains(slot.toInstant()))
+        .toList();
   }
 
   // Obtiene la cola de atención de citas para un médico específico en una fecha determinada, ordenada por prioridad y hora de cita.
@@ -131,14 +152,12 @@ public class CitaService {
     OffsetDateTime inicio = target.atStartOfDay(CLINIC_ZONE).toOffsetDateTime();
     OffsetDateTime fin = target.plusDays(1).atStartOfDay(CLINIC_ZONE).toOffsetDateTime();
 
-    List<Cita> delDia = citas.findByMedicoIdAndFechaHoraBetweenOrderByFechaHoraAsc(medicoId, inicio, fin).stream()
-        .filter(c -> c.getEstado() == EstadoCita.PENDIENTE || c.getEstado() == EstadoCita.CONFIRMADA
-            || c.getEstado() == EstadoCita.REPROGRAMADA)
-        .toList();
-
     ColaPrioridad cola = new ColaPrioridad();
-    for (Cita c : delDia) {
-      cola.encolar(c);
+    for (Cita c : citas.findByMedicoIdAndFechaHoraBetweenOrderByFechaHoraAsc(medicoId, inicio, fin)) {
+      EstadoCita estado = c.getEstado();
+      if (estado == EstadoCita.PENDIENTE || estado == EstadoCita.CONFIRMADA || estado == EstadoCita.REPROGRAMADA) {
+        cola.encolar(c);
+      }
     }
     return cola;
   }
@@ -153,19 +172,26 @@ public class CitaService {
     throw new ApiException(HttpStatus.FORBIDDEN, "No tienes permiso para acceder a la cola de atención de este médico");
   }
 
-  // Obtiene el rango de horarios disponibles para el médico según su horario de atención.
-  private int[] obtenerRangoSlots(String horarioAtencion) {
-    if (horarioAtencion != null) {
-      try {
-        String[] partes = horarioAtencion.split("[-aA]");
-        if (partes.length >= 2) {
-          int hInicio = Integer.parseInt(partes[0].trim().substring(0, 2));
-          int hFin = Integer.parseInt(partes[1].trim().substring(0, 2));
-          if (hInicio >= 6 && hFin <= 22 && hInicio < hFin) {
-            return new int[] { hInicio * 2, hFin * 2 };
+  // Obtiene el rango de horarios disponibles (en bloques de 30 min) según el horario de atención del médico.
+  int[] obtenerRangoSlots(String horarioAtencion) {
+    if (horarioAtencion != null && !horarioAtencion.isBlank()) {
+      Matcher matcher = HORA_PATTERN.matcher(horarioAtencion);
+      int inicioSlot = -1;
+      int finSlot = -1;
+      while (matcher.find() && finSlot < 0) {
+        int hora = Integer.parseInt(matcher.group(1));
+        int minuto = Integer.parseInt(matcher.group(2));
+        if (hora >= 0 && hora <= 23 && (minuto == 0 || minuto == 30)) {
+          int slot = hora * 2 + (minuto == 30 ? 1 : 0);
+          if (inicioSlot < 0) {
+            inicioSlot = slot;
+          } else {
+            finSlot = slot;
           }
         }
-      } catch (Exception ignored) {
+      }
+      if (inicioSlot >= 12 && finSlot <= 44 && inicioSlot < finSlot) {
+        return new int[] { inicioSlot, finSlot };
       }
     }
     return new int[] { 16, 36 }; // Default 08:00 a 18:00
@@ -179,9 +205,17 @@ public class CitaService {
     validarPacienteOAdmin(actor, cita);
     if (cita.getEstado() == EstadoCita.ATENDIDA || cita.getEstado() == EstadoCita.CANCELADA)
       throw new ApiException(HttpStatus.CONFLICT, "La cita no puede reprogramarse");
-    if (citas.existsByMedicoIdAndFechaHora(cita.getMedico().getId(), request.fechaHora()))
+    if (citas.existsByMedicoIdAndFechaHoraAndEstadoNotAndIdNot(
+        cita.getMedico().getId(), request.fechaHora(), EstadoCita.CANCELADA, cita.getId()))
       throw new ApiException(HttpStatus.CONFLICT, "El horario seleccionado ya no está disponible");
+    if (citas.existsByPacienteIdAndFechaHoraAndEstadoNotAndIdNot(
+        cita.getPaciente().getId(), request.fechaHora(), EstadoCita.CANCELADA, cita.getId()))
+      throw new ApiException(HttpStatus.CONFLICT, "El paciente ya tiene otra cita programada en ese mismo horario");
+    OffsetDateTime fechaAnterior = cita.getFechaHora();
     cita.reprogramar(request.fechaHora());
+    auditoria.registrar(actor, ModuloAuditoria.CITAS, "REPROGRAMAR_CITA", "Cita", cita.getId(),
+        ResultadoAuditoria.EXITO,
+        "Cita reprogramada de " + fechaAnterior + " a " + request.fechaHora());
     return ApiMapper.cita(cita);
   }
 
@@ -194,14 +228,20 @@ public class CitaService {
       validarPacienteOAdmin(actor, cita);
       if (request.estado() != EstadoCita.CANCELADA)
         throw new ApiException(HttpStatus.FORBIDDEN, "Un paciente sólo puede cancelar su cita");
-    } else if (actor.getRol() == RolUsuario.MEDICO) {
-      if (actor.getMedico() == null || !actor.getMedico().getId().equals(cita.getMedico().getId()))
-        throw new ApiException(HttpStatus.FORBIDDEN, "No puedes actualizar esta cita");
     } else
       currentUser.requireRole(actor, RolUsuario.ADMIN, RolUsuario.RECEPCIONISTA);
     if (cita.getEstado() == EstadoCita.ATENDIDA)
       throw new ApiException(HttpStatus.CONFLICT, "Una cita atendida no puede cambiar de estado");
+    if (cita.getEstado() == EstadoCita.CANCELADA)
+      throw new ApiException(HttpStatus.CONFLICT, "Una cita cancelada no puede reactivarse ni cambiar de estado");
+    if (request.estado() == EstadoCita.ATENDIDA)
+      throw new ApiException(HttpStatus.CONFLICT,
+          "Para marcar una cita como atendida debe registrarse la consulta médica correspondiente");
+    EstadoCita estadoAnterior = cita.getEstado();
     cita.cambiarEstado(request.estado());
+    auditoria.registrar(actor, ModuloAuditoria.CITAS, "CAMBIAR_ESTADO_CITA", "Cita", cita.getId(),
+        ResultadoAuditoria.EXITO,
+        "Estado de cita cambiado de " + estadoAnterior + " a " + request.estado());
     return ApiMapper.cita(cita);
   }
 
@@ -214,7 +254,11 @@ public class CitaService {
     if (cita.getEstado() == EstadoCita.ATENDIDA || cita.getEstado() == EstadoCita.CANCELADA) {
       throw new ApiException(HttpStatus.CONFLICT, "No se puede cambiar la prioridad de una cita atendida o cancelada");
     }
+    PrioridadCita prioridadAnterior = cita.getPrioridad();
     cita.cambiarPrioridad(request.prioridad());
+    auditoria.registrar(actor, ModuloAuditoria.CITAS, "CAMBIAR_PRIORIDAD_CITA", "Cita", cita.getId(),
+        ResultadoAuditoria.EXITO,
+        "Prioridad de triaje cambiada de " + prioridadAnterior + " a " + request.prioridad());
     return ApiMapper.cita(cita);
   }
 

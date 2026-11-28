@@ -8,11 +8,11 @@ import jakarta.validation.constraints.Size; // Usado para limitar el tamaño de 
 
 // DTO para recibir los datos de alta o modificación de un profesional médico.
 public record MedicoRequest(
-    @NotBlank @Size(max = 100) String nombres, 
-    @NotBlank @Size(max = 100) String apellidos,
-    @NotBlank @Pattern(regexp = "[A-Za-z0-9-]{5,10}") String cmp, 
-    @NotNull Long especialidadId,
-    @NotBlank @Pattern(regexp = "\\d{9}") String telefono, 
-    @NotBlank @Email @Size(max = 100) String correo,
-    @NotBlank @Size(max = 100) String horarioAtencion) { 
+    @NotBlank(message = "Los nombres son obligatorios") @Size(min = 2, max = 100, message = "Los nombres deben tener entre 2 y 100 caracteres") String nombres,
+    @NotBlank(message = "Los apellidos son obligatorios") @Size(min = 2, max = 100, message = "Los apellidos deben tener entre 2 y 100 caracteres") String apellidos,
+    @NotBlank(message = "El número CMP es obligatorio") @Pattern(regexp = "[A-Za-z0-9-]{5,10}", message = "El CMP debe tener entre 5 y 10 caracteres alfanuméricos") String cmp,
+    @NotNull(message = "Debes seleccionar una especialidad médica") Long especialidadId,
+    @NotBlank(message = "El teléfono es obligatorio") @Pattern(regexp = "\\d{9}", message = "El teléfono debe tener exactamente 9 dígitos numéricos") String telefono,
+    @NotBlank(message = "El correo electrónico es obligatorio") @Email(message = "Ingresa un correo electrónico válido") @Size(max = 100, message = "El correo electrónico no puede exceder 100 caracteres") String correo,
+    @NotBlank(message = "El horario de atención es obligatorio") @Size(max = 100, message = "El horario de atención no puede exceder 100 caracteres") String horarioAtencion) {
 }

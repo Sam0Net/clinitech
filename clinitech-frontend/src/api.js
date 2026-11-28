@@ -36,10 +36,15 @@ export async function api(endpoint, options = {}) {
         ? 'El servidor no pudo procesar la solicitud en este momento. Intenta de nuevo más tarde.'
         : 'Ocurrió un error al procesar la solicitud.';
 
-    const message = errData.message || errData.mensaje || errData.error || fallbackMessage;
+    const fields = errData.fields && typeof errData.fields === 'object' ? errData.fields : {};
+    const fieldMessages = Object.values(fields).filter(Boolean);
+    const message =
+      fieldMessages.length > 0
+        ? fieldMessages.join(' · ')
+        : errData.message || errData.mensaje || errData.error || fallbackMessage;
     const errorObj = new Error(message);
     errorObj.status = res.status;
-    errorObj.fields = errData.fields || {};
+    errorObj.fields = fields;
     throw errorObj;
   }
 

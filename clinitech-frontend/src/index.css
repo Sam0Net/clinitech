@@ -1,63 +1,53 @@
 /* src/index.css */
 @import "tailwindcss";
 
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
-@import url('https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&display=swap');
+@theme {
+  --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
 
 :root {
-  /* Color Tokens - CliniTech Medical Palette */
+  /* Color Tokens - CliniTech Clinical Palette */
   --color-primary: #006591;
   --color-primary-hover: #004d70;
   --color-primary-light: #e0f2fe;
   --color-primary-surface: #f0f9ff;
-  
+
   --color-success: #059669;
   --color-success-surface: #ecfdf5;
   --color-warning: #d97706;
   --color-warning-surface: #fffbeb;
-  --color-error: #dc2626;
-  --color-error-surface: #fef2f2;
-  
+  --color-error: #e11d48;
+  --color-error-surface: #fff1f2;
+
   --color-bg-app: #f8fafc;
   --color-surface-card: #ffffff;
   --color-text-main: #0f172a;
   --color-text-muted: #475569;
   --color-border: #e2e8f0;
-  
-  /* Focus Indicator for WCAG 2.2 AA Compliance */
-  --focus-ring: 2px solid #006591;
-  --focus-offset: 2px;
-}
-
-[data-theme="dark"] {
-  --color-primary: #38bdf8;
-  --color-primary-hover: #7dd3fc;
-  --color-primary-light: #0c4a6e;
-  --color-primary-surface: #082f49;
-  
-  --color-bg-app: #0f172a;
-  --color-surface-card: #1e293b;
-  --color-text-main: #f8fafc;
-  --color-text-muted: #94a3b8;
-  --color-border: #334155;
 }
 
 body {
-  font-family: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  font-family: var(--font-sans);
   background-color: var(--color-bg-app);
   color: var(--color-text-main);
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }
 
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
 /* Material Symbols Icon Alignment and Rendering */
 .material-symbols-outlined {
-  font-variation-settings: 'FILL' 0, 'wght' 400, 'GRAD' 0, 'opsz' 24;
+  font-variation-settings: "FILL" 0, "wght" 400, "GRAD" 0, "opsz" 24;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   vertical-align: middle;
   line-height: 1;
+  user-select: none;
 }
 
 /* Accessibility: Skip to Content Link (WCAG 2.4.1) */
@@ -67,12 +57,12 @@ body {
   left: 1rem;
   z-index: 9999;
   padding: 0.75rem 1.25rem;
-  background-color: #006591;
+  background-color: var(--color-primary);
   color: #ffffff;
   font-weight: 700;
   font-size: 0.875rem;
-  border-radius: 0.5rem;
-  box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.2);
+  border-radius: 0.75rem;
+  box-shadow: 0 10px 15px -3px rgba(15, 23, 42, 0.2);
   transition: top 0.2s ease;
   text-decoration: none;
 }
@@ -85,29 +75,68 @@ body {
 
 /* Interactive Focus Indicators (WCAG 2.4.7 Focus Visible) */
 a:focus-visible,
-button:focus-visible {
-  outline: 2px solid #006591;
+button:focus-visible,
+[role="tab"]:focus-visible {
+  outline: 2px solid var(--color-primary);
   outline-offset: 2px;
 }
 
-/* Los campos de formulario (inputs, textareas, selects) gestionan su foco con estilos suaves
-   y redondeados (border y ring), eliminando contornos rectangulares rígidos que solapan el diseño */
-input,
-textarea,
-select {
-  outline: none !important;
+/* Lightweight Entrance Animations */
+@keyframes clinitech-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
 }
 
-input:focus,
-input:focus-visible,
-textarea:focus,
-textarea:focus-visible,
-select:focus,
-select:focus-visible {
-  outline: none !important;
-  box-shadow: none;
+@keyframes clinitech-fade-up {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
 }
 
+@keyframes clinitech-zoom-in {
+  from {
+    opacity: 0;
+    transform: scale(0.96) translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+@keyframes clinitech-slide-left {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(0);
+  }
+}
+
+.animate-in.fade-in {
+  animation: clinitech-fade-up 0.22s cubic-bezier(0.16, 1, 0.3, 1) backwards;
+}
+
+.animate-modal-backdrop {
+  animation: clinitech-fade-in 0.16s ease-out both;
+}
+
+.animate-modal-panel {
+  animation: clinitech-zoom-in 0.2s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-in.slide-in-from-left {
+  animation: clinitech-slide-left 0.24s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
 
 /* Accessibility: Respect Reduced Motion (WCAG 2.3.3) */
 @media (prefers-reduced-motion: reduce) {

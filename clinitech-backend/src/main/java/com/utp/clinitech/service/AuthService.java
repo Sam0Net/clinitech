@@ -18,6 +18,8 @@ import com.utp.clinitech.exception.ApiException; // Usado para emitir errores de
 import com.utp.clinitech.model.Medico; // Usado para asociar el usuario a un médico cuando corresponda.
 import com.utp.clinitech.model.Paciente; // Usado para asociar el usuario a un paciente en la base de datos.
 import com.utp.clinitech.model.Usuario; // Usado para instanciar y persistir el usuario autenticado.
+import com.utp.clinitech.model.enums.ModuloAuditoria;
+import com.utp.clinitech.model.enums.ResultadoAuditoria;
 import com.utp.clinitech.model.enums.RolUsuario; // Usado para validar el rol esperado en el inicio de sesión.
 import com.utp.clinitech.security.JwtService; // Usado para emitir y firmar tokens JWT válidos.
 
@@ -32,8 +34,9 @@ public class AuthService {
   private final JwtService jwtService; 
   private final CurrentUserService currentUser;
   private final PacienteService pacienteService;
+  private final AuditoriaService auditoria;
 
-  public AuthService(UsuarioDAO usuarios, PacienteDAO pacientes, MedicoDAO medicos, PasswordEncoder passwordEncoder, JwtService jwtService, CurrentUserService currentUser, PacienteService pacienteService) {
+  public AuthService(UsuarioDAO usuarios, PacienteDAO pacientes, MedicoDAO medicos, PasswordEncoder passwordEncoder, JwtService jwtService, CurrentUserService currentUser, PacienteService pacienteService, AuditoriaService auditoria) {
     this.usuarios = usuarios; 
     this.pacientes = pacientes; 
     this.medicos = medicos; 
@@ -41,6 +44,7 @@ public class AuthService {
     this.jwtService = jwtService; 
     this.currentUser = currentUser; 
     this.pacienteService = pacienteService;
+    this.auditoria = auditoria;
   }
 
   // Hash BCrypt sintético precalculado para igualar el tiempo de cómputo en intentos con usuarios inexistentes (Anti-Timing Attack).
@@ -53,15 +57,24 @@ public class AuthService {
     if (userOpt.isEmpty()) {
       // Simula el cálculo de BCrypt para prevenir la enumeración de nombres de usuario mediante análisis de latencia
       passwordEncoder.matches(request.password(), DUMMY_BCRYPT_HASH);
+      auditoria.registrarAnonimo(null, request.username(), "ANONIMO", ModuloAuditoria.AUTH, "LOGIN_FALLIDO",
+          "Usuario", null, ResultadoAuditoria.FALLO, "Intento de inicio de sesión con usuario inexistente");
       throw new ApiException(HttpStatus.UNAUTHORIZED, "El usuario o la contraseña ingresados son incorrectos. Por favor, verifica tus datos e inténtalo nuevamente.");
     }
 
     Usuario user = userOpt.get();
     boolean passwordValida = passwordEncoder.matches(request.password(), user.getPasswordHash());
     if (!user.isActivo() || (request.role() != null && user.getRol() != request.role()) || !passwordValida) {
+      String motivo = !user.isActivo()
+          ? "Cuenta inactiva"
+          : (request.role() != null && user.getRol() != request.role() ? "Rol seleccionado no coincide" : "Credenciales inválidas");
+      auditoria.registrarAnonimo(user.getId(), user.getUsername(), user.getRol().name(), ModuloAuditoria.AUTH, "LOGIN_FALLIDO",
+          "Usuario", user.getId(), ResultadoAuditoria.FALLO, "Inicio de sesión rechazado: " + motivo);
       throw new ApiException(HttpStatus.UNAUTHORIZED, "El usuario o la contraseña ingresados son incorrectos. Por favor, verifica tus datos e inténtalo nuevamente.");
     }
     user.registrarAcceso(); // Actualiza la fecha del último ingreso.
+    auditoria.registrar(user, ModuloAuditoria.AUTH, "LOGIN_EXITOSO", "Usuario", user.getId(),
+        ResultadoAuditoria.EXITO, "Inicio de sesión exitoso");
     return new LoginResponse(jwtService.generar(user), "Bearer", jwtService.expirationMinutes(), user.getId(), user.getUsername(), user.getRol());
   }
 
@@ -74,39 +87,86 @@ public class AuthService {
   // Crea una cuenta de usuario con rol específico (exclusivo para el Administrador).
   @Transactional
   public Long crearUsuario(CrearUsuarioRequest request) {
-    currentUser.requireRole(currentUser.required(), RolUsuario.ADMIN);
-    if (usuarios.existsByUsernameIgnoreCase(request.username())) {
+    Usuario actor = currentUser.required();
+    currentUser.requireRole(actor, RolUsuario.ADMIN);
+    String usernameLimpio = request.username().trim();
+    if (usuarios.existsByUsernameIgnoreCase(usernameLimpio)) {
       throw new ApiException(HttpStatus.CONFLICT, "El usuario ya existe");
     }
-    Paciente paciente = request.pacienteId() == null ? null : pacientes.findById(request.pacienteId()).orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "Paciente no encontrado"));
-    Medico medico = request.medicoId() == null ? null : medicos.findById(request.medicoId()).orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "Médico no encontrado"));
-    return usuarios.save(new Usuario(request.username().trim(), passwordEncoder.encode(request.password()), request.rol(), paciente, medico)).getId();
+
+    validarVinculoRol(request);
+
+    Paciente paciente = request.pacienteId() == null ? null
+        : pacientes.findById(request.pacienteId())
+            .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "Paciente no encontrado"));
+    Medico medico = request.medicoId() == null ? null
+        : medicos.findById(request.medicoId())
+            .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "Médico no encontrado"));
+    Usuario creado = usuarios
+        .save(new Usuario(usernameLimpio, passwordEncoder.encode(request.password()), request.rol(), paciente, medico));
+    auditoria.registrar(actor, ModuloAuditoria.USUARIOS, "CREAR_USUARIO", "Usuario", creado.getId(),
+        ResultadoAuditoria.EXITO, "Creación de usuario '" + creado.getUsername() + "' con rol " + creado.getRol());
+    return creado.getId();
+  }
+
+  private void validarVinculoRol(CrearUsuarioRequest request) {
+    RolUsuario rol = request.rol();
+    if (rol == RolUsuario.MEDICO) {
+      if (request.medicoId() == null) {
+        throw new ApiException(HttpStatus.BAD_REQUEST, "Debes seleccionar un médico para vincular esta cuenta");
+      }
+      if (request.pacienteId() != null) {
+        throw new ApiException(HttpStatus.BAD_REQUEST, "Una cuenta de médico no puede vincularse a un paciente");
+      }
+      if (usuarios.existsByMedicoId(request.medicoId())) {
+        throw new ApiException(HttpStatus.CONFLICT, "El médico seleccionado ya tiene una cuenta de usuario vinculada");
+      }
+    } else if (rol == RolUsuario.PACIENTE) {
+      if (request.pacienteId() == null) {
+        throw new ApiException(HttpStatus.BAD_REQUEST, "Debes seleccionar un paciente para vincular esta cuenta");
+      }
+      if (request.medicoId() != null) {
+        throw new ApiException(HttpStatus.BAD_REQUEST, "Una cuenta de paciente no puede vincularse a un médico");
+      }
+      if (usuarios.existsByPacienteId(request.pacienteId())) {
+        throw new ApiException(HttpStatus.CONFLICT, "El paciente seleccionado ya tiene una cuenta de usuario vinculada");
+      }
+    } else if (request.medicoId() != null || request.pacienteId() != null) {
+      throw new ApiException(HttpStatus.BAD_REQUEST,
+          "Las cuentas de administrador o recepcionista no deben vincularse a un médico ni a un paciente");
+    }
   }
 
   // Registra un nuevo paciente en la clínica y le genera simultáneamente su usuario de acceso.
   @Transactional
   public LoginResponse registrarPaciente(RegistroPacienteRequest request) {
-    if (usuarios.existsByUsernameIgnoreCase(request.username())) {
+    String usernameLimpio = request.username().trim();
+    String dniLimpio = request.dni().trim();
+    String correoLimpio = request.correo().trim().toLowerCase();
+    if (usuarios.existsByUsernameIgnoreCase(usernameLimpio)) {
       throw new ApiException(HttpStatus.CONFLICT, "El nombre de usuario ya está registrado");
     }
-    if (pacientes.findByDni(request.dni()).isPresent()) {
+    if (pacientes.findByDni(dniLimpio).isPresent()) {
       throw new ApiException(HttpStatus.CONFLICT, "El DNI ya está registrado");
+    }
+    if (pacientes.existsByCorreoIgnoreCase(correoLimpio)) {
+      throw new ApiException(HttpStatus.CONFLICT, "El correo electrónico ya está registrado");
     }
     Paciente paciente = new Paciente();
     paciente.actualizar(
-        request.dni().trim(),
+        dniLimpio,
         request.nombres().trim(),
         request.apellidos().trim(),
         request.fechaNacimiento(),
         request.telefono().trim(),
-        request.correo().trim().toLowerCase(),
+        correoLimpio,
         request.direccion(),
         request.alergias(),
         request.historialMedico()
     );
     Paciente guardado = pacienteService.registrarNuevoPaciente(paciente); // Sincroniza e inserta en el Árbol Binario de Pacientes.
     Usuario usuario = new Usuario(
-        request.username().trim(),
+        usernameLimpio,
         passwordEncoder.encode(request.password()),
         RolUsuario.PACIENTE,
         guardado,
@@ -114,6 +174,9 @@ public class AuthService {
     );
     usuario.registrarAcceso();
     Usuario usuarioGuardado = usuarios.save(usuario);
+    auditoria.registrar(usuarioGuardado, ModuloAuditoria.AUTH, "REGISTRO_PACIENTE", "Paciente", guardado.getId(),
+        ResultadoAuditoria.EXITO,
+        "Autoregistro de paciente DNI " + guardado.getDni() + " con usuario '" + usuarioGuardado.getUsername() + "'");
     return new LoginResponse(
         jwtService.generar(usuarioGuardado),
         "Bearer",
@@ -150,14 +213,21 @@ public class AuthService {
     }
     Usuario user = usuarios.findById(id).orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "Usuario no encontrado"));
     user.cambiarEstado(activo);
+    auditoria.registrar(current, ModuloAuditoria.USUARIOS, "CAMBIAR_ESTADO_USUARIO", "Usuario", user.getId(),
+        ResultadoAuditoria.EXITO,
+        (activo ? "Activación" : "Desactivación") + " de la cuenta '" + user.getUsername() + "'");
   }
 
   // Restablece la contraseña de acceso de una cuenta institucional.
   @Transactional
   public void resetearPassword(Long id, String nuevaPassword) {
-    currentUser.requireRole(currentUser.required(), RolUsuario.ADMIN);
+    Usuario current = currentUser.required();
+    currentUser.requireRole(current, RolUsuario.ADMIN);
     Usuario user = usuarios.findById(id).orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "Usuario no encontrado"));
     user.cambiarPassword(passwordEncoder.encode(nuevaPassword));
+    auditoria.registrar(current, ModuloAuditoria.USUARIOS, "RESETEAR_PASSWORD", "Usuario", user.getId(),
+        ResultadoAuditoria.EXITO,
+        "Restablecimiento administrativo de contraseña para '" + user.getUsername() + "'");
   }
 
   // Elimina una cuenta de usuario del sistema y limpia el registro de paciente asociado si no posee citas (exclusivo para el Administrador).
@@ -169,10 +239,16 @@ public class AuthService {
       throw new ApiException(HttpStatus.BAD_REQUEST, "No puedes eliminar tu propia cuenta de administrador activa.");
     }
     Usuario user = usuarios.findById(id).orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "Usuario no encontrado"));
+    String usernameEliminado = user.getUsername();
+    RolUsuario rolEliminado = user.getRol();
+    Long idEliminado = user.getId();
     Paciente paciente = user.getPaciente();
     usuarios.delete(user);
-    if (paciente != null && user.getRol() == RolUsuario.PACIENTE) {
+    if (paciente != null && rolEliminado == RolUsuario.PACIENTE) {
       pacienteService.eliminarSiNoTieneCitas(paciente.getId());
     }
+    auditoria.registrar(current, ModuloAuditoria.USUARIOS, "ELIMINAR_USUARIO", "Usuario", idEliminado,
+        ResultadoAuditoria.EXITO,
+        "Eliminación de usuario '" + usernameEliminado + "' (" + rolEliminado + ")");
   }
 }

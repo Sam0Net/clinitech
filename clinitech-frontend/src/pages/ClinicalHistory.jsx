@@ -1,7 +1,17 @@
 import { useState, useEffect } from 'react';
+import { Link } from 'react-router-dom';
 import { api } from '../api';
+import { TableSkeletonRows } from '../components/Skeleton';
+import ProfileAvatar from '../components/ProfileAvatar';
+import { useToast } from '../components/ToastProvider';
+import { calculateAgeYears, getYesterdayLocalIsoDate } from '../utils/dates';
+import { downloadPrescriptionPdf } from '../utils/prescriptionPdf';
+import { sanitizeDigits, validateFields, validatePatientField } from '../utils/validation';
+
+const ADMISION_FIELDS = ['dni', 'nombres', 'apellidos', 'fechaNacimiento', 'telefono', 'correo'];
 
 export default function ClinicalHistory() {
+  const toast = useToast();
   const user = JSON.parse(localStorage.getItem('clinitech_user') || '{}');
   const role = user.role || '';
   const isPaciente = role === 'PACIENTE';
@@ -14,6 +24,7 @@ export default function ClinicalHistory() {
   const [dni, setDni] = useState('');
   const [paciente, setPaciente] = useState(null);
   const [consultas, setConsultas] = useState([]);
+  const [descargandoPdfId, setDescargandoPdfId] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
@@ -21,6 +32,7 @@ export default function ClinicalHistory() {
   // Formulario de Admisión de Paciente Nuevo
   const [showAdmision, setShowAdmision] = useState(false);
   const [guardandoAdmision, setGuardandoAdmision] = useState(false);
+  const [admisionErrors, setAdmisionErrors] = useState({});
   const [admisionForm, setAdmisionForm] = useState({
     dni: '',
     nombres: '',
@@ -32,19 +44,48 @@ export default function ClinicalHistory() {
     alergias: '',
     historialMedico: '',
   });
+  const maxBirthDate = getYesterdayLocalIsoDate();
 
   // Lista de pacientes del directorio general
   const [pacientesDirectorio, setPacientesDirectorio] = useState([]);
   const [loadingDirectorio, setLoadingDirectorio] = useState(false);
+  const [filtroDirectorio, setFiltroDirectorio] = useState('');
+
+  const pacientesDirectorioFiltrados = pacientesDirectorio.filter((p) => {
+    const q = filtroDirectorio.trim().toLowerCase();
+    if (!q) return true;
+    const nombre = `${p.nombres || ''} ${p.apellidos || ''}`.toLowerCase();
+    return (
+      nombre.includes(q) ||
+      String(p.dni || '').toLowerCase().includes(q) ||
+      String(p.correo || '').toLowerCase().includes(q)
+    );
+  });
+
+  const handleAdmisionChange = (field, rawValue) => {
+    let value = rawValue;
+    if (field === 'dni') value = sanitizeDigits(rawValue, 8);
+    if (field === 'telefono') value = sanitizeDigits(rawValue, 9);
+
+    setAdmisionForm((prev) => ({ ...prev, [field]: value }));
+    if (admisionErrors[field]) {
+      const nextErr = validatePatientField(field, value);
+      setAdmisionErrors((prev) => ({ ...prev, [field]: nextErr || undefined }));
+    }
+  };
 
   const buscarPaciente = async (e) => {
     e?.preventDefault();
-    const dniLimpio = dni.trim();
-    if (!dniLimpio) return;
+    const dniLimpio = sanitizeDigits(dni, 8);
+    if (dniLimpio.length !== 8) {
+      setError('Ingresa un número de DNI válido de exactamente 8 dígitos numéricos.');
+      return;
+    }
     setLoading(true);
     setError('');
     setSuccess('');
     setShowAdmision(false);
+    setAdmisionErrors({});
     try {
       const pac = await api(`/api/pacientes/arbol/buscar/${dniLimpio}`);
       setPaciente(pac);
@@ -77,20 +118,42 @@ export default function ClinicalHistory() {
     e.preventDefault();
     setError('');
     setSuccess('');
+
+    const errors = validateFields(admisionForm, ADMISION_FIELDS);
+    if (Object.keys(errors).length > 0) {
+      setAdmisionErrors(errors);
+      return;
+    }
+
+    setAdmisionErrors({});
     setGuardandoAdmision(true);
     try {
       const nuevo = await api('/api/pacientes', {
         method: 'POST',
-        body: admisionForm,
+        body: {
+          ...admisionForm,
+          dni: admisionForm.dni.trim(),
+          nombres: admisionForm.nombres.trim(),
+          apellidos: admisionForm.apellidos.trim(),
+          telefono: admisionForm.telefono.trim(),
+          correo: admisionForm.correo.trim().toLowerCase(),
+        },
       });
-      setSuccess(`Paciente ${nuevo.nombres} ${nuevo.apellidos} registrado y admitido con éxito.`);
+      const msg = `Paciente ${nuevo.nombres} ${nuevo.apellidos} registrado y admitido con éxito.`;
+      setSuccess(msg);
+      toast.success(msg);
       setShowAdmision(false);
       setPaciente(nuevo);
       setConsultas([]);
       setDni(nuevo.dni);
       cargarDirectorio();
     } catch (err) {
-      setError(err.message || 'Error al admitir paciente.');
+      if (err.fields && Object.keys(err.fields).length > 0) {
+        setAdmisionErrors(err.fields);
+      }
+      const msg = err.message || 'Error al admitir paciente.';
+      setError(msg);
+      toast.error(msg);
     } finally {
       setGuardandoAdmision(false);
     }
@@ -208,7 +271,7 @@ export default function ClinicalHistory() {
 
       {/* Alertas Accesibles */}
       {error && (
-        <div role="alert" aria-live="polite" className="p-4 bg-rose-50 border-l-4 border-rose-600 rounded-r-xl flex items-start gap-3 shadow-xs">
+        <div role="alert" aria-live="polite" className="p-4 bg-rose-50 border border-rose-200 rounded-xl flex items-start gap-3 shadow-xs">
           <span className="material-symbols-outlined text-rose-600 text-[20px] shrink-0 mt-0.5" aria-hidden="true">
             info
           </span>
@@ -217,7 +280,7 @@ export default function ClinicalHistory() {
       )}
 
       {success && (
-        <div role="alert" aria-live="polite" className="p-4 bg-emerald-50 border-l-4 border-emerald-600 rounded-r-xl flex items-start gap-3 shadow-xs">
+        <div role="alert" aria-live="polite" className="p-4 bg-emerald-50 border border-emerald-200 rounded-xl flex items-start gap-3 shadow-xs">
           <span className="material-symbols-outlined text-emerald-600 text-[20px] shrink-0 mt-0.5" aria-hidden="true">
             check_circle
           </span>
@@ -265,12 +328,12 @@ export default function ClinicalHistory() {
                   <input
                     id="input-dni-buscar"
                     type="text"
+                    inputMode="numeric"
                     required
                     maxLength={8}
-                    pattern="\d{8}"
                     placeholder="Ingresa los 8 dígitos del DNI..."
                     value={dni}
-                    onChange={(e) => setDni(e.target.value)}
+                    onChange={(e) => setDni(sanitizeDigits(e.target.value, 8))}
                     className="w-full pl-11 pr-4 py-3 border border-slate-300 rounded-xl text-sm bg-white text-slate-900 font-mono tracking-wider focus:border-[#006591] focus:ring-2 focus:ring-[#006591]/20 outline-none"
                   />
                 </div>
@@ -303,21 +366,27 @@ export default function ClinicalHistory() {
                 El paciente no registra historia clínica previa. Ingresa sus datos personales para darlo de alta en el centro de salud.
               </p>
 
-              <form onSubmit={handleAdmitirPaciente} className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4">
+              <form noValidate onSubmit={handleAdmitirPaciente} className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4">
                 <div>
                   <label htmlFor="adm-dni" className="text-xs font-bold text-slate-700 block mb-1">
-                    DNI <span className="text-rose-600" aria-hidden="true">*</span>
+                    DNI (8 dígitos) <span className="text-rose-600" aria-hidden="true">*</span>
                   </label>
                   <input
                     id="adm-dni"
                     type="text"
+                    inputMode="numeric"
                     required
                     maxLength={8}
-                    pattern="\d{8}"
+                    aria-invalid={Boolean(admisionErrors.dni)}
                     value={admisionForm.dni}
-                    onChange={(e) => setAdmisionForm({ ...admisionForm, dni: e.target.value })}
-                    className="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs bg-white text-slate-900 font-mono focus:border-[#006591] focus:ring-2 focus:ring-[#006591]/20 outline-none"
+                    onChange={(e) => handleAdmisionChange('dni', e.target.value)}
+                    className={`w-full px-3 py-2 border rounded-xl text-xs bg-white text-slate-900 font-mono outline-none ${
+                      admisionErrors.dni
+                        ? 'border-rose-500 focus:border-rose-600 focus:ring-2 focus:ring-rose-500/20'
+                        : 'border-slate-300 focus:border-[#006591] focus:ring-2 focus:ring-[#006591]/20'
+                    }`}
                   />
+                  {admisionErrors.dni && <p role="alert" className="mt-1 text-[11px] text-rose-600 font-semibold">{admisionErrors.dni}</p>}
                 </div>
 
                 <div>
@@ -328,10 +397,17 @@ export default function ClinicalHistory() {
                     id="adm-nombres"
                     type="text"
                     required
+                    maxLength={100}
+                    aria-invalid={Boolean(admisionErrors.nombres)}
                     value={admisionForm.nombres}
-                    onChange={(e) => setAdmisionForm({ ...admisionForm, nombres: e.target.value })}
-                    className="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs bg-white text-slate-900 focus:border-[#006591] focus:ring-2 focus:ring-[#006591]/20 outline-none"
+                    onChange={(e) => handleAdmisionChange('nombres', e.target.value)}
+                    className={`w-full px-3 py-2 border rounded-xl text-xs bg-white text-slate-900 outline-none ${
+                      admisionErrors.nombres
+                        ? 'border-rose-500 focus:border-rose-600 focus:ring-2 focus:ring-rose-500/20'
+                        : 'border-slate-300 focus:border-[#006591] focus:ring-2 focus:ring-[#006591]/20'
+                    }`}
                   />
+                  {admisionErrors.nombres && <p role="alert" className="mt-1 text-[11px] text-rose-600 font-semibold">{admisionErrors.nombres}</p>}
                 </div>
 
                 <div>
@@ -342,10 +418,17 @@ export default function ClinicalHistory() {
                     id="adm-apellidos"
                     type="text"
                     required
+                    maxLength={100}
+                    aria-invalid={Boolean(admisionErrors.apellidos)}
                     value={admisionForm.apellidos}
-                    onChange={(e) => setAdmisionForm({ ...admisionForm, apellidos: e.target.value })}
-                    className="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs bg-white text-slate-900 focus:border-[#006591] focus:ring-2 focus:ring-[#006591]/20 outline-none"
+                    onChange={(e) => handleAdmisionChange('apellidos', e.target.value)}
+                    className={`w-full px-3 py-2 border rounded-xl text-xs bg-white text-slate-900 outline-none ${
+                      admisionErrors.apellidos
+                        ? 'border-rose-500 focus:border-rose-600 focus:ring-2 focus:ring-rose-500/20'
+                        : 'border-slate-300 focus:border-[#006591] focus:ring-2 focus:ring-[#006591]/20'
+                    }`}
                   />
+                  {admisionErrors.apellidos && <p role="alert" className="mt-1 text-[11px] text-rose-600 font-semibold">{admisionErrors.apellidos}</p>}
                 </div>
 
                 <div>
@@ -356,10 +439,17 @@ export default function ClinicalHistory() {
                     id="adm-fnac"
                     type="date"
                     required
+                    max={maxBirthDate}
+                    aria-invalid={Boolean(admisionErrors.fechaNacimiento)}
                     value={admisionForm.fechaNacimiento}
-                    onChange={(e) => setAdmisionForm({ ...admisionForm, fechaNacimiento: e.target.value })}
-                    className="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs bg-white text-slate-900 focus:border-[#006591] focus:ring-2 focus:ring-[#006591]/20 outline-none"
+                    onChange={(e) => handleAdmisionChange('fechaNacimiento', e.target.value)}
+                    className={`w-full px-3 py-2 border rounded-xl text-xs bg-white text-slate-900 outline-none ${
+                      admisionErrors.fechaNacimiento
+                        ? 'border-rose-500 focus:border-rose-600 focus:ring-2 focus:ring-rose-500/20'
+                        : 'border-slate-300 focus:border-[#006591] focus:ring-2 focus:ring-[#006591]/20'
+                    }`}
                   />
+                  {admisionErrors.fechaNacimiento && <p role="alert" className="mt-1 text-[11px] text-rose-600 font-semibold">{admisionErrors.fechaNacimiento}</p>}
                 </div>
 
                 <div>
@@ -369,12 +459,19 @@ export default function ClinicalHistory() {
                   <input
                     id="adm-tel"
                     type="tel"
+                    inputMode="numeric"
                     required
-                    pattern="\d{9}"
+                    maxLength={9}
+                    aria-invalid={Boolean(admisionErrors.telefono)}
                     value={admisionForm.telefono}
-                    onChange={(e) => setAdmisionForm({ ...admisionForm, telefono: e.target.value })}
-                    className="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs bg-white text-slate-900 focus:border-[#006591] focus:ring-2 focus:ring-[#006591]/20 outline-none"
+                    onChange={(e) => handleAdmisionChange('telefono', e.target.value)}
+                    className={`w-full px-3 py-2 border rounded-xl text-xs bg-white text-slate-900 font-mono outline-none ${
+                      admisionErrors.telefono
+                        ? 'border-rose-500 focus:border-rose-600 focus:ring-2 focus:ring-rose-500/20'
+                        : 'border-slate-300 focus:border-[#006591] focus:ring-2 focus:ring-[#006591]/20'
+                    }`}
                   />
+                  {admisionErrors.telefono && <p role="alert" className="mt-1 text-[11px] text-rose-600 font-semibold">{admisionErrors.telefono}</p>}
                 </div>
 
                 <div>
@@ -385,10 +482,17 @@ export default function ClinicalHistory() {
                     id="adm-correo"
                     type="email"
                     required
+                    maxLength={100}
+                    aria-invalid={Boolean(admisionErrors.correo)}
                     value={admisionForm.correo}
-                    onChange={(e) => setAdmisionForm({ ...admisionForm, correo: e.target.value })}
-                    className="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs bg-white text-slate-900 focus:border-[#006591] focus:ring-2 focus:ring-[#006591]/20 outline-none"
+                    onChange={(e) => handleAdmisionChange('correo', e.target.value)}
+                    className={`w-full px-3 py-2 border rounded-xl text-xs bg-white text-slate-900 outline-none ${
+                      admisionErrors.correo
+                        ? 'border-rose-500 focus:border-rose-600 focus:ring-2 focus:ring-rose-500/20'
+                        : 'border-slate-300 focus:border-[#006591] focus:ring-2 focus:ring-[#006591]/20'
+                    }`}
                   />
+                  {admisionErrors.correo && <p role="alert" className="mt-1 text-[11px] text-rose-600 font-semibold">{admisionErrors.correo}</p>}
                 </div>
 
                 <div className="sm:col-span-2 md:col-span-3">
@@ -429,14 +533,17 @@ export default function ClinicalHistory() {
           {paciente && (
             <article
               aria-labelledby="ficha-paciente-title"
-              className="bg-white rounded-2xl border border-slate-200 shadow-xs p-6 sm:p-8 space-y-6 animate-in fade-in duration-150"
+              className="bg-white rounded-2xl border border-slate-200 shadow-xs p-6 sm:p-8 space-y-6 animate-in fade-in"
             >
               <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 pb-6 border-b border-slate-200">
                 <div className="flex items-center gap-4">
-                  <div className="w-14 h-14 rounded-2xl bg-gradient-to-tr from-[#006591] to-[#0284c7] text-white flex items-center justify-center font-extrabold text-xl shadow-xs shrink-0">
-                    {paciente.nombres.substring(0, 1)}
-                    {paciente.apellidos.substring(0, 1)}
-                  </div>
+                  <ProfileAvatar
+                    name={paciente.correo || paciente.dni || `${paciente.nombres} ${paciente.apellidos}`}
+                    size={56}
+                    shape="rounded"
+                    className="shadow-xs"
+                    title={`${paciente.nombres} ${paciente.apellidos}`}
+                  />
                   <div>
                     <span className="text-[11px] font-extrabold text-[#006591] uppercase tracking-wider block">
                       Ficha Médica del Paciente
@@ -444,39 +551,81 @@ export default function ClinicalHistory() {
                     <h2 id="ficha-paciente-title" className="text-xl sm:text-2xl font-extrabold text-slate-900">
                       {paciente.nombres} {paciente.apellidos}
                     </h2>
-                    <p className="text-xs text-slate-500 font-mono mt-0.5">DNI: {paciente.dni}</p>
+                    <p className="text-xs text-slate-500 font-mono mt-0.5 tabular-nums">
+                      DNI: {paciente.dni}
+                      {calculateAgeYears(paciente.fechaNacimiento) !== null &&
+                        ` · ${calculateAgeYears(paciente.fechaNacimiento)} años`}
+                    </p>
                   </div>
                 </div>
 
-                <span className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-full text-xs font-bold self-start">
-                  <span className="w-2 h-2 rounded-full bg-emerald-500" aria-hidden="true" />
-                  Paciente Activo
-                </span>
+                <div className="flex flex-wrap items-center gap-2.5 self-start">
+                  <span className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-full text-xs font-bold">
+                    <span className="w-2 h-2 rounded-full bg-emerald-500" aria-hidden="true" />
+                    Paciente Activo
+                  </span>
+                  {puedeAdmitir && (
+                    <Link
+                      to={`/appointments?pacienteId=${paciente.id}`}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 bg-[#006591] hover:bg-[#004d70] text-white rounded-xl text-xs font-bold shadow-xs transition-all"
+                    >
+                      <span className="material-symbols-outlined text-[16px]" aria-hidden="true">
+                        calendar_add_on
+                      </span>
+                      Agendar Cita
+                    </Link>
+                  )}
+                </div>
               </div>
+
+              {/* Alerta clínica prominente si el paciente registra alergias */}
+              {paciente.alergias && (
+                <div
+                  role="alert"
+                  className="p-4 bg-rose-50 border border-rose-200 rounded-xl flex items-start gap-3"
+                >
+                  <span
+                    className="w-8 h-8 rounded-lg bg-rose-100 text-rose-600 flex items-center justify-center shrink-0"
+                    aria-hidden="true"
+                  >
+                    <span className="material-symbols-outlined text-[20px]">warning</span>
+                  </span>
+                  <div className="text-xs">
+                    <span className="font-extrabold uppercase tracking-wider text-rose-700 text-[10px] block">
+                      Alerta Clínica · Alergias Conocidas
+                    </span>
+                    <p className="font-bold text-rose-900 mt-0.5">{paciente.alergias}</p>
+                  </div>
+                </div>
+              )}
 
               {/* Datos de contacto y médicos */}
               <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-4 text-xs bg-slate-50 p-4 rounded-xl border border-slate-200">
                 <div>
-                  <span className="text-slate-500 block font-semibold">Teléfono:</span>
-                  <span className="font-bold text-slate-900 mt-0.5 block">{paciente.telefono || '-'}</span>
+                  <span className="text-slate-500 block font-semibold">Teléfono</span>
+                  <span className="font-bold text-slate-900 mt-0.5 block font-mono tabular-nums">
+                    {paciente.telefono || '-'}
+                  </span>
                 </div>
                 <div>
-                  <span className="text-slate-500 block font-semibold">Correo Electrónico:</span>
+                  <span className="text-slate-500 block font-semibold">Correo Electrónico</span>
                   <span className="font-bold text-slate-900 mt-0.5 block truncate">{paciente.correo || '-'}</span>
                 </div>
                 <div>
-                  <span className="text-slate-500 block font-semibold">Alergias:</span>
-                  <span className={`font-bold mt-0.5 block ${paciente.alergias ? 'text-rose-700' : 'text-slate-700'}`}>
+                  <span className="text-slate-500 block font-semibold">Alergias</span>
+                  <span className={`font-bold mt-0.5 block ${paciente.alergias ? 'text-rose-700' : 'text-emerald-700'}`}>
                     {paciente.alergias || 'Ninguna registrada'}
                   </span>
                 </div>
                 <div>
-                  <span className="text-slate-500 block font-semibold">Antecedentes Médicos:</span>
-                  <span className="font-bold text-slate-900 mt-0.5 block">{paciente.historialMedico || 'Sin antecedentes'}</span>
+                  <span className="text-slate-500 block font-semibold">Antecedentes Médicos</span>
+                  <span className="font-bold text-slate-900 mt-0.5 block">
+                    {paciente.historialMedico || 'Sin antecedentes'}
+                  </span>
                 </div>
               </div>
 
-              {/* Historial Clínico de Consultas */}
+              {/* Historial Clínico de Consultas (Línea de Tiempo) */}
               <section aria-labelledby="historial-consultas-heading" className="pt-4 space-y-4">
                 <div className="flex items-center justify-between">
                   <h3 id="historial-consultas-heading" className="text-base font-bold text-slate-900 flex items-center gap-2">
@@ -489,41 +638,85 @@ export default function ClinicalHistory() {
                   <div className="p-8 text-center text-xs text-slate-500 bg-slate-50 rounded-xl border border-dashed border-slate-300">
                     <span className="material-symbols-outlined text-3xl text-slate-400 mb-1">folder_open</span>
                     <p className="font-semibold text-slate-700">El paciente no registra atenciones médicas pasadas.</p>
-                    <p className="text-slate-500 mt-0.5">Sus futuras consultas y recetas aparecerán registradas cronológicamente aquí.</p>
+                    <p className="text-slate-500 mt-0.5">
+                      Sus futuras consultas y recetas aparecerán registradas cronológicamente aquí.
+                    </p>
                   </div>
                 ) : (
-                  <div className="space-y-3.5">
-                    {consultas.map((c) => (
-                      <div
-                        key={c.id}
-                        className="p-5 bg-white rounded-xl border border-slate-200 shadow-2xs space-y-2 hover:border-slate-300 transition-colors"
-                      >
-                        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1 pb-2 border-b border-slate-100">
-                          <span className="font-bold text-[#006591] text-xs flex items-center gap-1.5">
-                            <span className="material-symbols-outlined text-[16px]">stethoscope</span>
-                            Atendido por {c.medicoNombre}
-                          </span>
-                          <span className="text-[11px] font-medium text-slate-500">
-                            {new Date(c.fechaAtencion).toLocaleString('es-PE', {
-                              dateStyle: 'medium',
-                              timeStyle: 'short',
-                            })}
-                          </span>
+                  <ol className="relative space-y-4 before:content-[''] before:absolute before:left-[15px] before:top-3 before:bottom-3 before:w-px before:bg-slate-200">
+                    {consultas.map((c, idx) => (
+                      <li key={c.id} className="relative pl-10">
+                        <span
+                          className={`absolute left-2 top-5 w-4 h-4 rounded-full border-2 border-white shadow-2xs flex items-center justify-center ${
+                            idx === 0 ? 'bg-[#006591]' : 'bg-slate-300'
+                          }`}
+                          aria-hidden="true"
+                        />
+                        <div className="p-5 bg-white rounded-2xl border border-slate-200 shadow-2xs space-y-3 hover:border-slate-300 transition-colors">
+                          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 pb-2.5 border-b border-slate-100">
+                            <span className="font-bold text-[#006591] text-xs flex items-center gap-1.5">
+                              <span className="material-symbols-outlined text-[16px]">stethoscope</span>
+                              Atendido por {c.medicoNombre}
+                            </span>
+                            <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+                              <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-500 bg-slate-100 px-2.5 py-0.5 rounded-full tabular-nums">
+                                <span className="material-symbols-outlined text-[13px]" aria-hidden="true">schedule</span>
+                                {new Date(c.fechaAtencion).toLocaleString('es-PE', {
+                                  dateStyle: 'medium',
+                                  timeStyle: 'short',
+                                })}
+                              </span>
+                              <button
+                                type="button"
+                                disabled={descargandoPdfId === c.id}
+                                onClick={async () => {
+                                  setDescargandoPdfId(c.id);
+                                  try {
+                                    await downloadPrescriptionPdf({ consulta: c, paciente });
+                                    toast.success('Receta médica descargada en PDF con código QR.');
+                                  } catch (err) {
+                                    toast.error(err.message || 'No se pudo generar la receta PDF.');
+                                  } finally {
+                                    setDescargandoPdfId(null);
+                                  }
+                                }}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-sky-50 hover:bg-[#006591] text-[#006591] hover:text-white border border-sky-200 hover:border-[#006591] text-[11px] font-bold transition-colors cursor-pointer disabled:opacity-60"
+                              >
+                                <span className="material-symbols-outlined text-[14px]" aria-hidden="true">
+                                  picture_as_pdf
+                                </span>
+                                {descargandoPdfId === c.id ? 'Generando...' : 'Receta PDF'}
+                              </button>
+                            </div>
+                          </div>
+
+                          <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+                            <div className="p-3 rounded-xl bg-slate-50 border border-slate-100">
+                              <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-500 block mb-1">
+                                Diagnóstico
+                              </span>
+                              <p className="text-slate-900 font-semibold leading-relaxed">{c.diagnostico}</p>
+                            </div>
+
+                            <div className="p-3 rounded-xl bg-sky-50/50 border border-sky-100">
+                              <span className="text-[10px] font-extrabold uppercase tracking-wider text-[#006591] block mb-1">
+                                Tratamiento y Receta
+                              </span>
+                              <p className="text-slate-900 font-medium leading-relaxed whitespace-pre-line">
+                                {c.tratamiento}
+                              </p>
+                            </div>
+                          </div>
+
+                          {c.observaciones && (
+                            <p className="text-xs text-slate-600 bg-amber-50/50 border border-amber-100 px-3 py-2 rounded-xl">
+                              <strong className="text-slate-700 mr-1">Observaciones:</strong> {c.observaciones}
+                            </p>
+                          )}
                         </div>
-                        <p className="text-xs text-slate-800">
-                          <strong className="text-slate-600 block sm:inline mr-1">Diagnóstico:</strong> {c.diagnostico}
-                        </p>
-                        <p className="text-xs text-slate-800">
-                          <strong className="text-slate-600 block sm:inline mr-1">Tratamiento & Receta:</strong> {c.tratamiento}
-                        </p>
-                        {c.observaciones && (
-                          <p className="text-xs text-slate-500 italic">
-                            <strong className="text-slate-600 not-italic mr-1">Observaciones:</strong> {c.observaciones}
-                          </p>
-                        )}
-                      </div>
+                      </li>
                     ))}
-                  </div>
+                  </ol>
                 )}
               </section>
             </article>
@@ -539,19 +732,49 @@ export default function ClinicalHistory() {
           aria-labelledby="tab-directorio"
           className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden"
         >
-          <div className="p-6 border-b border-slate-200 flex items-center justify-between">
-            <div>
-              <h2 className="text-lg font-bold text-slate-900 flex items-center gap-2">
-                <span className="material-symbols-outlined text-[#006591]">groups</span>
-                Directorio General de Pacientes Registrados
-              </h2>
-              <p className="text-xs text-slate-500 mt-0.5">
-                Padrón clínico de pacientes ordenados numéricamente por documento nacional de identidad.
-              </p>
+          <div className="p-6 border-b border-slate-200 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h2 className="text-lg font-bold text-slate-900 flex items-center gap-2">
+                  <span className="material-symbols-outlined text-[#006591]">groups</span>
+                  Directorio General de Pacientes Registrados
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Padrón clínico de pacientes ordenados por documento nacional de identidad.
+                </p>
+              </div>
+              <span className="text-xs font-bold text-slate-600 px-3 py-1 bg-slate-100 rounded-full self-start tabular-nums">
+                {pacientesDirectorioFiltrados.length} de {pacientesDirectorio.length} pacientes
+              </span>
             </div>
-            <span className="text-xs font-bold text-slate-600 px-3 py-1 bg-slate-100 rounded-full">
-              {pacientesDirectorio.length} registrados
-            </span>
+
+            {/* Buscador instantáneo del directorio */}
+            <div className="relative max-w-md">
+              <span
+                className="material-symbols-outlined text-slate-400 text-[18px] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                aria-hidden="true"
+              >
+                search
+              </span>
+              <input
+                type="text"
+                aria-label="Filtrar pacientes por nombre, DNI o correo"
+                value={filtroDirectorio}
+                onChange={(e) => setFiltroDirectorio(e.target.value)}
+                placeholder="Filtrar por nombre, apellido, DNI o correo..."
+                className="w-full pl-10 pr-9 py-2.5 border border-slate-300 rounded-xl text-xs bg-slate-50 focus:bg-white text-slate-900 placeholder:text-slate-400 focus:border-[#006591] focus:ring-2 focus:ring-[#006591]/20 outline-none"
+              />
+              {filtroDirectorio && (
+                <button
+                  type="button"
+                  onClick={() => setFiltroDirectorio('')}
+                  aria-label="Limpiar filtro del directorio"
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 p-0.5 cursor-pointer"
+                >
+                  <span className="material-symbols-outlined text-[16px]">cancel</span>
+                </button>
+              )}
+            </div>
           </div>
 
           <div className="overflow-x-auto">
@@ -569,38 +792,42 @@ export default function ClinicalHistory() {
               </thead>
               <tbody className="divide-y divide-slate-200">
                 {loadingDirectorio ? (
-                  <tr>
-                    <td colSpan="6" className="py-8 text-center text-xs text-slate-500">
-                      Cargando lista de pacientes...
-                    </td>
-                  </tr>
-                ) : pacientesDirectorio.length === 0 ? (
+                  <TableSkeletonRows rows={5} columns={6} />
+                ) : pacientesDirectorioFiltrados.length === 0 ? (
                   <tr>
                     <td colSpan="6" className="py-10 text-center text-xs text-slate-500">
-                      No hay pacientes registrados en el sistema todavía.
+                      {pacientesDirectorio.length === 0
+                        ? 'No hay pacientes registrados en el sistema todavía.'
+                        : `No se encontraron pacientes que coincidan con "${filtroDirectorio}".`}
                     </td>
                   </tr>
                 ) : (
-                  pacientesDirectorio.map((p) => (
+                  pacientesDirectorioFiltrados.map((p) => (
                     <tr key={p.id} className="hover:bg-slate-50 transition-colors">
-                      <td className="py-3.5 px-4 font-mono font-bold text-xs text-[#006591]">{p.dni}</td>
+                      <td className="py-3.5 px-4 font-mono font-bold text-xs text-[#006591] tabular-nums">{p.dni}</td>
                       <td className="py-3.5 px-4 font-bold text-slate-900">
                         {p.nombres} {p.apellidos}
                       </td>
-                      <td className="py-3.5 px-4 text-xs text-slate-700 font-medium">{p.telefono || '-'}</td>
+                      <td className="py-3.5 px-4 text-xs text-slate-700 font-mono font-medium tabular-nums">
+                        {p.telefono || '-'}
+                      </td>
                       <td className="py-3.5 px-4 text-xs text-slate-600">{p.correo || '-'}</td>
                       <td className="py-3.5 px-4 text-xs font-medium">
                         {p.alergias ? (
-                          <span className="text-rose-700 font-bold">{p.alergias}</span>
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-rose-50 text-rose-700 border border-rose-200 font-bold text-[11px]">
+                            <span className="material-symbols-outlined text-[12px]" aria-hidden="true">warning</span>
+                            {p.alergias}
+                          </span>
                         ) : (
                           <span className="text-slate-400">Ninguna</span>
                         )}
                       </td>
                       <td className="py-3.5 px-4 text-right">
                         <button
+                          type="button"
                           onClick={() => seleccionarPacienteDeDirectorio(p)}
                           aria-label={`Ver ficha médica de ${p.nombres} ${p.apellidos}`}
-                          className="px-3.5 py-1.5 text-xs bg-sky-50 text-[#006591] hover:bg-[#006591] hover:text-white rounded-xl font-bold transition-all shadow-2xs min-h-[36px]"
+                          className="px-3.5 py-1.5 text-xs bg-sky-50 text-[#006591] hover:bg-[#006591] hover:text-white rounded-xl font-bold transition-all shadow-2xs min-h-[36px] cursor-pointer"
                         >
                           Ver Ficha Clínica
                         </button>

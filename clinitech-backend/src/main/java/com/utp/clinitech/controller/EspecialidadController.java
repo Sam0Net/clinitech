@@ -11,6 +11,7 @@ import org.springframework.web.bind.annotation.RequestBody; // Manejo de cuerpos
 import org.springframework.web.bind.annotation.RequestMapping; // Manejo de rutas de solicitud
 import org.springframework.web.bind.annotation.RequestParam; // Manejo de parámetros de solicitud
 import org.springframework.web.bind.annotation.RestController; // Indica que esta clase es un controlador REST
+import com.utp.clinitech.dto.EspecialidadGrafoResponse;
 import com.utp.clinitech.dto.EspecialidadRequest; // DTO para solicitudes de especialidad
 import com.utp.clinitech.dto.EspecialidadResponse; // DTO para respuestas de especialidad
 import com.utp.clinitech.service.EspecialidadService; // Servicio para manejar la lógica de negocio relacionada con especialidades
@@ -28,6 +29,11 @@ public class EspecialidadController {
   @GetMapping // Maneja solicitudes GET a la ruta base.
   public List<EspecialidadResponse> listar() {
     return service.listar(); // Llama al método listar del servicio para obtener todas las especialidades.
+  }
+
+  @GetMapping("/grafo")
+  public EspecialidadGrafoResponse obtenerGrafo() {
+    return service.obtenerGrafo();
   }
 
   @GetMapping("/{id}/relacionadas") // Ruta para obtener especialidades relacionadas con una especialidad específica.

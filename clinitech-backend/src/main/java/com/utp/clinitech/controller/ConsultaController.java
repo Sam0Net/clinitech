@@ -12,6 +12,8 @@ import org.springframework.web.bind.annotation.RequestParam; // Usado para captu
 import org.springframework.web.bind.annotation.RestController; // Usado para indicar que la clase es un controlador REST.
 import com.utp.clinitech.dto.ConsultaRequest; // Usado para recibir los datos de la atención clínica realizada.
 import com.utp.clinitech.dto.ConsultaResponse; // Usado para retornar los detalles de la consulta médica registrada.
+import com.utp.clinitech.dto.DiagnosticoCie10Response;
+import com.utp.clinitech.service.Cie10CatalogService;
 import com.utp.clinitech.service.ConsultaService; // Usado para delegar la lógica de negocio de atención médica e historial.
 
 // Controlador REST para la gestión de atenciones clínicas e historia médica de los pacientes.
@@ -19,16 +21,26 @@ import com.utp.clinitech.service.ConsultaService; // Usado para delegar la lógi
 @RequestMapping("/api/consultas")
 public class ConsultaController {
   private final ConsultaService service;
+  private final Cie10CatalogService cie10Catalog;
 
-  // Constructor que recibe el servicio de consultas médicas.
-  public ConsultaController(ConsultaService service) { 
+  // Constructor que recibe el servicio de consultas médicas y el catalogo CIE-10 indexado en Trie.
+  public ConsultaController(ConsultaService service, Cie10CatalogService cie10Catalog) { 
     this.service = service; 
+    this.cie10Catalog = cie10Catalog;
   }
 
   // Endpoint para obtener el historial cronológico de consultas atendidas de un paciente.
   @GetMapping 
   public List<ConsultaResponse> historial(@RequestParam Long pacienteId) { 
     return service.historial(pacienteId); 
+  }
+
+  // Autocompletado de diagnosticos CIE-10 por prefijo usando estructura Trie.
+  @GetMapping("/cie10")
+  public List<DiagnosticoCie10Response> buscarCie10(
+      @RequestParam(name = "q", defaultValue = "") String query,
+      @RequestParam(name = "limit", defaultValue = "8") int limit) {
+    return cie10Catalog.buscar(query, limit);
   }
 
   // Endpoint para que el médico registre el diagnóstico, receta y finalice la atención de una cita.

@@ -73,7 +73,7 @@ public class AuthController {
   // Endpoint restringido para activar o desactivar una cuenta de usuario.
   @PatchMapping("/usuarios/{id}/estado")
   @ResponseStatus(HttpStatus.NO_CONTENT)
-  public void cambiarEstado(@PathVariable Long id, @RequestBody CambiarEstadoUsuarioRequest request) {
+  public void cambiarEstado(@PathVariable Long id, @Valid @RequestBody CambiarEstadoUsuarioRequest request) {
     authService.cambiarEstadoUsuario(id, request.activo());
   }
 

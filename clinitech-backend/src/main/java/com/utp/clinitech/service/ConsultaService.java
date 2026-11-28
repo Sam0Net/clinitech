@@ -13,6 +13,8 @@ import com.utp.clinitech.model.Cita; // Usado para verificar y enlazar la cita c
 import com.utp.clinitech.model.Consulta; // Usado para instanciar la entidad Consulta.
 import com.utp.clinitech.model.Usuario; // Usado para verificar los permisos del usuario en sesión.
 import com.utp.clinitech.model.enums.EstadoCita; // Usado para cambiar el estado de la cita a ATENDIDA.
+import com.utp.clinitech.model.enums.ModuloAuditoria;
+import com.utp.clinitech.model.enums.ResultadoAuditoria;
 import com.utp.clinitech.model.enums.RolUsuario; // Usado para validar que solo médicos puedan registrar consultas.
 
 // Servicio de negocio para la atención médica de citas y consulta de historias clínicas.
@@ -22,11 +24,13 @@ public class ConsultaService {
   private final ConsultaDAO consultas;
   private final CitaDAO citas;
   private final CurrentUserService currentUser;
+  private final AuditoriaService auditoria;
 
-  public ConsultaService(ConsultaDAO consultas, CitaDAO citas, CurrentUserService currentUser) {
+  public ConsultaService(ConsultaDAO consultas, CitaDAO citas, CurrentUserService currentUser, AuditoriaService auditoria) {
     this.consultas = consultas;
     this.citas = citas;
     this.currentUser = currentUser;
+    this.auditoria = auditoria;
   }
 
   // Registra la atención médica, receta y diagnóstico, cambiando el estado de la
@@ -46,8 +50,12 @@ public class ConsultaService {
     if (cita.getEstado() == EstadoCita.CANCELADA)
       throw new ApiException(HttpStatus.CONFLICT, "No se puede atender una cita cancelada");
     cita.cambiarEstado(EstadoCita.ATENDIDA); // Actualiza el estado de la cita.
-    return ApiMapper.consulta(consultas
-        .save(new Consulta(cita, request.diagnostico().trim(), request.tratamiento().trim(), request.observaciones())));
+    Consulta guardada = consultas
+        .save(new Consulta(cita, request.diagnostico().trim(), request.tratamiento().trim(), request.observaciones()));
+    auditoria.registrar(actor, ModuloAuditoria.CONSULTAS, "REGISTRAR_CONSULTA", "Consulta", guardada.getId(),
+        ResultadoAuditoria.EXITO,
+        "Atención registrada para cita #" + cita.getId() + " del paciente " + cita.getPaciente().nombreCompleto());
+    return ApiMapper.consulta(guardada);
   }
 
   // Obtiene el historial clínico de un paciente asegurando que solo el paciente titular o el personal asistencial y administrativo (ADMIN, MEDICO, RECEPCIONISTA) puedan verlo.

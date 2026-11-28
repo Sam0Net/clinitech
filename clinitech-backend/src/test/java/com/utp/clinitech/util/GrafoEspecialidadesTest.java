@@ -71,4 +71,14 @@ class GrafoEspecialidadesTest {
   void testAutoRelacion() {
     assertThrows(IllegalArgumentException.class, () -> grafo.relacionar(1L, 1L));
   }
+
+  @Test
+  @DisplayName("Debe manejar parámetros nulos sin lanzar NullPointerException")
+  void testManejoSeguroDeNulos() {
+    assertThrows(IllegalArgumentException.class, () -> grafo.agregarEspecialidad(null));
+    assertThrows(IllegalArgumentException.class, () -> grafo.relacionar(1L, null));
+    assertTrue(grafo.relacionadasCon(null).isEmpty());
+    assertTrue(grafo.rutaMasCorta(null, 1L).isEmpty());
+    assertFalse(grafo.existeConexion(null, 1L));
+  }
 }

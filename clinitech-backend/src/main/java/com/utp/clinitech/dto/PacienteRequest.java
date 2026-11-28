@@ -10,13 +10,13 @@ import jakarta.validation.constraints.Size; // Usado para delimitar la cantidad 
 
 // DTO para el registro administrativo y actualización de la ficha de datos de un paciente.
 public record PacienteRequest(
-    @NotBlank @Pattern(regexp = "\\d{8}") String dni, 
-    @NotBlank @Size(max = 100) String nombres,
-    @NotBlank @Size(max = 100) String apellidos, 
-    @NotNull @Past LocalDate fechaNacimiento,
-    @NotBlank @Pattern(regexp = "\\d{9}") String telefono, 
-    @NotBlank @Email @Size(max = 100) String correo,
-    @Size(max = 255) String direccion, 
-    @Size(max = 500) String alergias, 
-    @Size(max = 1000) String historialMedico) { 
+    @NotBlank(message = "El DNI es obligatorio") @Pattern(regexp = "\\d{8}", message = "El DNI debe tener exactamente 8 dígitos numéricos") String dni,
+    @NotBlank(message = "Los nombres son obligatorios") @Size(min = 2, max = 100, message = "Los nombres deben tener entre 2 y 100 caracteres") String nombres,
+    @NotBlank(message = "Los apellidos son obligatorios") @Size(min = 2, max = 100, message = "Los apellidos deben tener entre 2 y 100 caracteres") String apellidos,
+    @NotNull(message = "La fecha de nacimiento es obligatoria") @Past(message = "La fecha de nacimiento debe ser anterior a hoy") LocalDate fechaNacimiento,
+    @NotBlank(message = "El teléfono es obligatorio") @Pattern(regexp = "\\d{9}", message = "El teléfono debe tener exactamente 9 dígitos numéricos") String telefono,
+    @NotBlank(message = "El correo electrónico es obligatorio") @Email(message = "Ingresa un correo electrónico válido") @Size(max = 100, message = "El correo electrónico no puede exceder 100 caracteres") String correo,
+    @Size(max = 255, message = "La dirección no puede exceder 255 caracteres") String direccion,
+    @Size(max = 500, message = "Las alergias no pueden exceder 500 caracteres") String alergias,
+    @Size(max = 1000, message = "El historial médico no puede exceder 1000 caracteres") String historialMedico) {
 }

@@ -21,6 +21,7 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import com.utp.clinitech.dao.MedicoDAO;
 import com.utp.clinitech.dao.PacienteDAO;
 import com.utp.clinitech.dao.UsuarioDAO;
+import com.utp.clinitech.dto.auth.CrearUsuarioRequest;
 import com.utp.clinitech.dto.auth.LoginRequest;
 import com.utp.clinitech.dto.auth.LoginResponse;
 import com.utp.clinitech.exception.ApiException;
@@ -45,12 +46,14 @@ class AuthServiceTest {
     private CurrentUserService currentUser;
     @Mock
     private PacienteService pacienteService;
+    @Mock
+    private AuditoriaService auditoriaService;
 
     private AuthService authService;
 
     @BeforeEach
     void setUp() {
-        authService = new AuthService(usuarioDAO, pacienteDAO, medicoDAO, passwordEncoder, jwtService, currentUser, pacienteService);
+        authService = new AuthService(usuarioDAO, pacienteDAO, medicoDAO, passwordEncoder, jwtService, currentUser, pacienteService, auditoriaService);
     }
 
     @Test
@@ -158,5 +161,32 @@ class AuthServiceTest {
         authService.eliminarUsuario(2L);
 
         verify(usuarioDAO).delete(otro);
+    }
+
+    @Test
+    @DisplayName("crearUsuario con rol MEDICO sin medicoId debe fallar con BAD_REQUEST")
+    void testCrearUsuarioMedicoSinMedicoIdFalla() {
+        Usuario admin = new Usuario("admin", "hash", RolUsuario.ADMIN, null, null);
+        when(currentUser.required()).thenReturn(admin);
+        when(usuarioDAO.existsByUsernameIgnoreCase("dr.sinvinculo")).thenReturn(false);
+
+        CrearUsuarioRequest req = new CrearUsuarioRequest("dr.sinvinculo", "Salud2026", RolUsuario.MEDICO, null, null);
+        ApiException ex = assertThrows(ApiException.class, () -> authService.crearUsuario(req));
+
+        assertEquals(HttpStatus.BAD_REQUEST, ex.getStatus());
+    }
+
+    @Test
+    @DisplayName("crearUsuario con medicoId ya vinculado debe fallar con CONFLICT")
+    void testCrearUsuarioMedicoYaVinculadoFalla() {
+        Usuario admin = new Usuario("admin", "hash", RolUsuario.ADMIN, null, null);
+        when(currentUser.required()).thenReturn(admin);
+        when(usuarioDAO.existsByUsernameIgnoreCase("dr.duplicado")).thenReturn(false);
+        when(usuarioDAO.existsByMedicoId(7L)).thenReturn(true);
+
+        CrearUsuarioRequest req = new CrearUsuarioRequest("dr.duplicado", "Salud2026", RolUsuario.MEDICO, null, 7L);
+        ApiException ex = assertThrows(ApiException.class, () -> authService.crearUsuario(req));
+
+        assertEquals(HttpStatus.CONFLICT, ex.getStatus());
     }
 }

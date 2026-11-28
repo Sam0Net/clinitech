@@ -5,5 +5,5 @@ import jakarta.validation.constraints.NotNull; // Usado para asegurar que el nue
 
 // DTO para solicitar el cambio de estado en el ciclo de vida de una cita médica.
 public record CambiarEstadoCitaRequest(
-    @NotNull EstadoCita estado) {
+    @NotNull(message = "El estado de la cita es obligatorio") EstadoCita estado) {
 }

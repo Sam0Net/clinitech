@@ -8,4 +8,7 @@ import com.utp.clinitech.model.Especialidad; // Usado para representar la entida
 public interface EspecialidadDAO extends JpaRepository<Especialidad, Long> {
   // Lista todas las especialidades médicas activas ordenadas alfabéticamente por su nombre.
   List<Especialidad> findByActivoTrueOrderByNombreAsc();
+
+  // Verifica si ya existe una especialidad registrada con el mismo nombre (sin distinguir mayúsculas/minúsculas).
+  boolean existsByNombreIgnoreCase(String nombre);
 }

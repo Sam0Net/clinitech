@@ -1,5 +1,6 @@
 package com.utp.clinitech.dao;
 
+import java.util.List;
 import java.util.Optional; // Usado para encapsular el resultado de búsqueda de paciente de forma segura evitando null.
 import org.springframework.data.domain.Page; // Usado para encapsular la página de pacientes resultante.
 import org.springframework.data.domain.Pageable; // Usado para gestionar la paginación y ordenamiento de pacientes.
@@ -12,6 +13,15 @@ import com.utp.clinitech.model.Paciente; // Usado para representar la entidad Pa
 public interface PacienteDAO extends JpaRepository<Paciente, Long> {
   // Busca un paciente por su número único de DNI.
   Optional<Paciente> findByDni(String dni);
+
+  // Comprueba si ya existe un paciente registrado con el mismo correo electrónico.
+  boolean existsByCorreoIgnoreCase(String correo);
+
+  // Busca un paciente por su correo electrónico (sin distinguir mayúsculas/minúsculas).
+  Optional<Paciente> findByCorreoIgnoreCase(String correo);
+
+  // Retorna todos los pacientes activos para inicializar el índice en memoria sin cargar bajas lógicas.
+  List<Paciente> findByActivoTrue();
 
   // Retorna el conteo total de pacientes activos en el sistema para reportes administrativos.
   long countByActivoTrue();

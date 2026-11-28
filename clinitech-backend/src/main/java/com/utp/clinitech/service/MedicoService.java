@@ -12,6 +12,9 @@ import com.utp.clinitech.dto.MedicoResponse; // Usado para devolver los datos de
 import com.utp.clinitech.dto.PageResponse; // Usado para encapsular listados paginados de médicos.
 import com.utp.clinitech.exception.ApiException; // Usado para lanzar excepción si el médico no es encontrado.
 import com.utp.clinitech.model.Medico; // Usado para representar y manipular la entidad Medico.
+import com.utp.clinitech.model.Usuario;
+import com.utp.clinitech.model.enums.ModuloAuditoria;
+import com.utp.clinitech.model.enums.ResultadoAuditoria;
 import com.utp.clinitech.model.enums.RolUsuario; // Usado para validar permisos exclusivos de ADMINISTRADOR.
 
 // Servicio de negocio para la gestión del personal médico del hospital.
@@ -21,11 +24,13 @@ public class MedicoService {
   private final MedicoDAO medicos;
   private final EspecialidadService especialidades;
   private final CurrentUserService currentUser;
+  private final AuditoriaService auditoria;
 
-  public MedicoService(MedicoDAO medicos, EspecialidadService especialidades, CurrentUserService currentUser) {
+  public MedicoService(MedicoDAO medicos, EspecialidadService especialidades, CurrentUserService currentUser, AuditoriaService auditoria) {
     this.medicos = medicos;
     this.especialidades = especialidades;
     this.currentUser = currentUser;
+    this.auditoria = auditoria;
   }
 
   // Retorna la lista de médicos activos pertenecientes a una especialidad médica específica.
@@ -38,38 +43,72 @@ public class MedicoService {
   // Listado paginado de médicos activos con soporte para búsqueda por nombres, apellidos o CMP.
   public PageResponse<MedicoResponse> listar(String q, int page, int size) {
     currentUser.required();
+    int paginaSegura = Math.max(0, page);
+    int tamanioSeguro = Math.min(Math.max(1, size), 100);
     return PageResponse.from(medicos
-        .buscarActivos(q == null ? "" : q.trim(), PageRequest.of(page, Math.min(size, 100), Sort.by("apellidos")))
-        .map(m -> ApiMapper.medico(m)));
+        .buscarActivos(q == null ? "" : q.trim(), PageRequest.of(paginaSegura, tamanioSeguro, Sort.by("apellidos")))
+        .map(ApiMapper::medico));
   }
 
   // Registra un nuevo médico y lo vincula con su especialidad correspondiente.
   @Transactional
   public MedicoResponse crear(MedicoRequest request) {
-    currentUser.requireRole(currentUser.required(), RolUsuario.ADMIN);
+    Usuario actor = currentUser.required();
+    currentUser.requireRole(actor, RolUsuario.ADMIN);
+    String cmp = request.cmp().trim().toUpperCase();
+    String correo = request.correo().trim().toLowerCase();
+    if (medicos.existsByCmpIgnoreCase(cmp)) {
+      throw new ApiException(HttpStatus.CONFLICT, "El número de colegiatura (CMP) ya está registrado");
+    }
+    if (medicos.existsByCorreoIgnoreCase(correo)) {
+      throw new ApiException(HttpStatus.CONFLICT, "El correo electrónico ya está registrado para otro médico");
+    }
     Medico medico = new Medico();
-    medico.actualizar(request.nombres().trim(), request.apellidos().trim(), request.cmp().toUpperCase(),
-        especialidades.entidad(request.especialidadId()), request.telefono(), request.correo().trim().toLowerCase(),
+    medico.actualizar(request.nombres().trim(), request.apellidos().trim(), cmp,
+        especialidades.entidad(request.especialidadId()), request.telefono().trim(), correo,
         request.horarioAtencion().trim());
-    return ApiMapper.medico(medicos.save(medico));
+    Medico guardado = medicos.save(medico);
+    auditoria.registrar(actor, ModuloAuditoria.MEDICOS, "CREAR_MEDICO", "Medico", guardado.getId(),
+        ResultadoAuditoria.EXITO,
+        "Médico registrado: " + guardado.nombreCompleto() + " (CMP " + guardado.getCmp() + ")");
+    return ApiMapper.medico(guardado);
   }
 
   // Actualiza los datos profesionales y de contacto de un médico.
   @Transactional
   public MedicoResponse actualizar(Long id, MedicoRequest request) {
-    currentUser.requireRole(currentUser.required(), RolUsuario.ADMIN);
+    Usuario actor = currentUser.required();
+    currentUser.requireRole(actor, RolUsuario.ADMIN);
     Medico medico = entidad(id);
-    medico.actualizar(request.nombres().trim(), request.apellidos().trim(), request.cmp().toUpperCase(),
-        especialidades.entidad(request.especialidadId()), request.telefono(), request.correo().trim().toLowerCase(),
+    String cmp = request.cmp().trim().toUpperCase();
+    String correo = request.correo().trim().toLowerCase();
+    if (!medico.getCmp().equalsIgnoreCase(cmp)
+        && medicos.findByCmpIgnoreCase(cmp).filter(m -> !m.getId().equals(id)).isPresent()) {
+      throw new ApiException(HttpStatus.CONFLICT, "El número de colegiatura (CMP) ya está registrado");
+    }
+    if (!medico.getCorreo().equalsIgnoreCase(correo)
+        && medicos.findByCorreoIgnoreCase(correo).filter(m -> !m.getId().equals(id)).isPresent()) {
+      throw new ApiException(HttpStatus.CONFLICT, "El correo electrónico ya está registrado para otro médico");
+    }
+    medico.actualizar(request.nombres().trim(), request.apellidos().trim(), cmp,
+        especialidades.entidad(request.especialidadId()), request.telefono().trim(), correo,
         request.horarioAtencion().trim());
+    auditoria.registrar(actor, ModuloAuditoria.MEDICOS, "ACTUALIZAR_MEDICO", "Medico", medico.getId(),
+        ResultadoAuditoria.EXITO,
+        "Médico actualizado: " + medico.nombreCompleto() + " (CMP " + medico.getCmp() + ")");
     return ApiMapper.medico(medico);
   }
 
   // Desactiva lógicamente a un médico en el sistema.
   @Transactional
   public void desactivar(Long id) {
-    currentUser.requireRole(currentUser.required(), RolUsuario.ADMIN);
-    entidad(id).cambiarEstado(false);
+    Usuario actor = currentUser.required();
+    currentUser.requireRole(actor, RolUsuario.ADMIN);
+    Medico medico = entidad(id);
+    medico.cambiarEstado(false);
+    auditoria.registrar(actor, ModuloAuditoria.MEDICOS, "DESACTIVAR_MEDICO", "Medico", medico.getId(),
+        ResultadoAuditoria.EXITO,
+        "Médico desactivado: " + medico.nombreCompleto() + " (CMP " + medico.getCmp() + ")");
   }
 
   // Recupera la entidad Medico activa por ID o lanza 404 NOT_FOUND.

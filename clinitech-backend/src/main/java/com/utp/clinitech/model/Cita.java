@@ -15,11 +15,9 @@ import jakarta.persistence.JoinColumn; // Anotación para especificar la columna
 import jakarta.persistence.ManyToOne; // Anotación para indicar que una entidad tiene una relación de muchos a uno con otra entidad.
 import jakarta.persistence.PrePersist; // Anotación para indicar que un método debe ejecutarse antes de que la entidad se persista en la bd.
 import jakarta.persistence.Table; // Anotación para especificar el nombre de la tabla en la base de datos que se mapeará a esta entidad.
-import jakarta.persistence.UniqueConstraint; // Anotación para especificar restricciones de unicidad en la tabla de la base de datos.
 
 @Entity // Indica que esta clase es una entidad JPA y se mapeará a una tabla en la bd.
-@Table(name = "citas", uniqueConstraints = @UniqueConstraint(name = "uk_cita_medico_fecha", columnNames = { "medico_id",
-    "fecha_hora" })) // Especifica el nombre de la tabla en la bd y define una restricción de unicidad para evitar que un médico tenga dos citas a la misma hora.
+@Table(name = "citas") // Unicidad sobre citas activas (estado <> CANCELADA) gestionada por índice parcial en Flyway V4.
 public class Cita {
   @Id
   @GeneratedValue(strategy = GenerationType.IDENTITY)

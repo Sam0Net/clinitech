@@ -16,10 +16,19 @@ import com.utp.clinitech.model.enums.PrioridadCita; // Usado para evaluar la sev
 public class ColaPrioridad {
 
   // Estructura interna que almacena el árbol binario completo en un arreglo dinámico.
-  private final List<Cita> heap = new ArrayList<>();
+  private final List<Cita> heap;
 
-  // Comparador personalizado que define la regla de prioridad en tiempo O(1).
-  private final Comparator<Cita> comparador = (a, b) -> {
+  public ColaPrioridad() {
+    this.heap = new ArrayList<>();
+  }
+
+  // Constructor copia O(n) que preserva intacta la propiedad del montículo sin re-encolar.
+  private ColaPrioridad(List<Cita> origen) {
+    this.heap = new ArrayList<>(origen);
+  }
+
+  // Comparador compartido inmutable que define la regla de prioridad en tiempo O(1).
+  private static final Comparator<Cita> COMPARADOR = (a, b) -> {
     int pa = a.getPrioridad() == PrioridadCita.URGENTE ? 0 : 1;
     int pb = b.getPrioridad() == PrioridadCita.URGENTE ? 0 : 1;
     if (pa != pb) {
@@ -76,11 +85,8 @@ public class ColaPrioridad {
 
   // Retorna una lista inmutable con todas las citas ordenadas por prioridad usando Heap-Sort.
   public List<Cita> ordenadas() {
-    ColaPrioridad copia = new ColaPrioridad(); // Crea una copia para no vaciar la cola original.
-    for (Cita c : heap) {
-      copia.encolar(c);
-    }
-    List<Cita> resultado = new ArrayList<>();
+    ColaPrioridad copia = new ColaPrioridad(this.heap); // Copia O(n) del montículo sin vaciar la cola original.
+    List<Cita> resultado = new ArrayList<>(this.heap.size());
     while (!copia.estaVacia()) { // Extrae sucesivamente el elemento prioritario.
       resultado.add(copia.atenderSiguiente().orElseThrow());
     }
@@ -91,7 +97,7 @@ public class ColaPrioridad {
   private void flotar(int indice) {
     while (indice > 0) {
       int padre = (indice - 1) / 2; // Calcula el índice del nodo padre en el montículo binario.
-      if (comparador.compare(heap.get(indice), heap.get(padre)) < 0) { // Si el hijo tiene mayor prioridad que el padre:
+      if (COMPARADOR.compare(heap.get(indice), heap.get(padre)) < 0) { // Si el hijo tiene mayor prioridad que el padre:
         intercambiar(indice, padre); // Intercambia las posiciones en el arreglo.
         indice = padre; // Continúa la evaluación desde la posición del padre.
       } else {
@@ -109,11 +115,11 @@ public class ColaPrioridad {
       int derecho = 2 * indice + 2; // Índice del hijo derecho en el arreglo.
 
       // Comprueba si el hijo izquierdo existe y tiene mayor prioridad.
-      if (izquierdo < n && comparador.compare(heap.get(izquierdo), heap.get(menor)) < 0) {
+      if (izquierdo < n && COMPARADOR.compare(heap.get(izquierdo), heap.get(menor)) < 0) {
         menor = izquierdo;
       }
       // Comprueba si el hijo derecho existe y tiene mayor prioridad que el menor actual.
-      if (derecho < n && comparador.compare(heap.get(derecho), heap.get(menor)) < 0) {
+      if (derecho < n && COMPARADOR.compare(heap.get(derecho), heap.get(menor)) < 0) {
         menor = derecho;
       }
 

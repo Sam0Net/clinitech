@@ -1,7 +1,15 @@
 import { useEffect, useState } from 'react';
 import { api } from '../api';
+import Modal from '../components/Modal';
+import ConfirmDialog from '../components/ConfirmDialog';
+import PasswordChecklist from '../components/PasswordChecklist';
+import ProfileAvatar from '../components/ProfileAvatar';
+import SpecialtyGraphVisualizer from '../components/SpecialtyGraphVisualizer';
+import { useToast } from '../components/ToastProvider';
+import { sanitizeDigits, validatePassword, validateUsername } from '../utils/validation';
 
 export default function DoctorsManagement() {
+  const toast = useToast();
   const [tab, setTab] = useState('medicos'); // 'medicos' | 'especialidades'
 
   // Estados Médicos
@@ -38,6 +46,10 @@ export default function DoctorsManagement() {
   const [assignErrors, setAssignErrors] = useState({});
   const [asignando, setAsignando] = useState(false);
 
+  // Confirmación para desactivar médico
+  const [medicoParaDesactivar, setMedicoParaDesactivar] = useState(null);
+  const [desactivandoMedico, setDesactivandoMedico] = useState(false);
+
   // Estados Especialidades y Derivaciones
   const [nuevaEsp, setNuevaEsp] = useState({ nombre: '', descripcion: '' });
   const [guardandoEsp, setGuardandoEsp] = useState(false);
@@ -46,20 +58,23 @@ export default function DoctorsManagement() {
   const [rutaInterconsulta, setRutaInterconsulta] = useState(null);
   const [espSeleccionada, setEspSeleccionada] = useState('');
   const [relacionadas, setRelacionadas] = useState(null);
+  const [grafoAristas, setGrafoAristas] = useState([]);
   const [loadingGrafo, setLoadingGrafo] = useState(false);
 
   const cargarDatos = async () => {
     try {
       setLoading(true);
       setError('');
-      const [medsData, espData, usersData] = await Promise.all([
+      const [medsData, espData, usersData, grafoData] = await Promise.all([
         api('/api/medicos'),
         api('/api/especialidades'),
         api('/api/auth/usuarios?rol=MEDICO').catch(() => []),
+        api('/api/especialidades/grafo').catch(() => null),
       ]);
       setMedicos(Array.isArray(medsData) ? medsData : (medsData?.content || []));
       setEspecialidades(Array.isArray(espData) ? espData : (espData?.content || []));
       setUsuariosMedicos(Array.isArray(usersData) ? usersData : []);
+      setGrafoAristas(Array.isArray(grafoData?.aristas) ? grafoData.aristas : []);
     } catch (err) {
       setError(err.message || 'Error al cargar catálogo de personal médico.');
     } finally {
@@ -95,12 +110,10 @@ export default function DoctorsManagement() {
       errors.horarioAtencion = 'Ingresa el horario de atención habitual (ej. 08:00 - 16:00).';
     }
     if (crearCuenta) {
-      if (!cuentaUser.trim() || cuentaUser.trim().length < 4) {
-        errors.cuentaUser = 'El nombre de usuario debe tener al menos 4 caracteres.';
-      }
-      if (!cuentaPass || cuentaPass.length < 6) {
-        errors.cuentaPass = 'La contraseña debe tener al menos 6 caracteres.';
-      }
+      const userErr = validateUsername(cuentaUser);
+      if (userErr) errors.cuentaUser = userErr;
+      const passErr = validatePassword(cuentaPass);
+      if (passErr) errors.cuentaPass = passErr;
     }
     setFieldErrors(errors);
     return Object.keys(errors).length === 0;
@@ -155,11 +168,11 @@ export default function DoctorsManagement() {
         }
       }
 
-      setSuccess(
-        cuentaCreada
-          ? `Médico Dr(a). ${nuevoMedico.nombres} ${nuevoMedico.apellidos} y su cuenta de acceso (@${cuentaUser.trim()}) fueron registrados correctamente.`
-          : `Médico Dr(a). ${nuevoMedico.nombres} ${nuevoMedico.apellidos} registrado exitosamente en el plantel médico.`
-      );
+      const successMsg = cuentaCreada
+        ? `Médico Dr(a). ${nuevoMedico.nombres} ${nuevoMedico.apellidos} y su cuenta (@${cuentaUser.trim()}) fueron registrados correctamente.`
+        : `Médico Dr(a). ${nuevoMedico.nombres} ${nuevoMedico.apellidos} registrado exitosamente.`;
+      setSuccess(successMsg);
+      toast.success(successMsg);
       setFieldErrors({});
       setForm({
         nombres: '',
@@ -198,12 +211,10 @@ export default function DoctorsManagement() {
     setSuccess('');
 
     const errors = {};
-    if (!assignUser.trim() || assignUser.trim().length < 4) {
-      errors.assignUser = 'El nombre de usuario debe tener al menos 4 caracteres.';
-    }
-    if (!assignPass || assignPass.length < 6) {
-      errors.assignPass = 'La contraseña debe tener al menos 6 caracteres.';
-    }
+    const userErr = validateUsername(assignUser);
+    if (userErr) errors.assignUser = userErr;
+    const passErr = validatePassword(assignPass);
+    if (passErr) errors.assignPass = passErr;
     if (Object.keys(errors).length > 0) {
       setAssignErrors(errors);
       return;
@@ -220,14 +231,20 @@ export default function DoctorsManagement() {
           medicoId: medicoParaUsuario.id,
         },
       });
-      setSuccess(`Cuenta institucional (@${assignUser.trim()}) asignada con éxito al Dr(a). ${medicoParaUsuario.nombres} ${medicoParaUsuario.apellidos}.`);
+      const msg = `Cuenta institucional (@${assignUser.trim()}) asignada con éxito al Dr(a). ${medicoParaUsuario.nombres} ${medicoParaUsuario.apellidos}.`;
+      setSuccess(msg);
+      toast.success(msg);
       setShowAssignUserModal(false);
       setMedicoParaUsuario(null);
       setAssignUser('');
       setAssignPass('');
       cargarDatos();
     } catch (err) {
-      if (err.message && err.message.toLowerCase().includes('ya existe')) {
+      if (err.fields?.password) {
+        setAssignErrors({ assignPass: err.fields.password });
+      } else if (err.fields?.username) {
+        setAssignErrors({ assignUser: err.fields.username });
+      } else if (err.message && err.message.toLowerCase().includes('ya existe')) {
         setAssignErrors({ assignUser: 'Este nombre de usuario ya está registrado en el sistema. Elige otro.' });
       } else {
         setAssignErrors({ general: err.message || 'No se pudo crear la cuenta de usuario médico.' });
@@ -237,14 +254,22 @@ export default function DoctorsManagement() {
     }
   };
 
-  const handleDesactivarMedico = async (id, nombre) => {
-    if (!window.confirm(`¿Estás seguro de que deseas desactivar al médico ${nombre}?`)) return;
+  const handleConfirmarDesactivarMedico = async () => {
+    if (!medicoParaDesactivar) return;
+    setDesactivandoMedico(true);
     try {
-      await api(`/api/medicos/${id}`, { method: 'DELETE' });
-      setSuccess(`Médico desactivado correctamente.`);
+      await api(`/api/medicos/${medicoParaDesactivar.id}`, { method: 'DELETE' });
+      const msg = `Dr(a). ${medicoParaDesactivar.nombre} desactivado correctamente.`;
+      setSuccess(msg);
+      toast.success(msg);
+      setMedicoParaDesactivar(null);
       cargarDatos();
     } catch (err) {
-      setError(err.message || 'Error al desactivar médico.');
+      const msg = err.message || 'Error al desactivar médico.';
+      setError(msg);
+      toast.error(msg);
+    } finally {
+      setDesactivandoMedico(false);
     }
   };
 
@@ -268,13 +293,12 @@ export default function DoctorsManagement() {
     }
   };
 
-  const handleConsultarRuta = async (e) => {
-    e.preventDefault();
-    if (!origenId || !destinoId) return;
+  const consultarRutaEntre = async (fromId, toId) => {
+    if (!fromId || !toId) return;
     setError('');
     setLoadingGrafo(true);
     try {
-      const ruta = await api(`/api/especialidades/interconsultas/ruta?origenId=${origenId}&destinoId=${destinoId}`);
+      const ruta = await api(`/api/especialidades/interconsultas/ruta?origenId=${fromId}&destinoId=${toId}`);
       setRutaInterconsulta(ruta);
     } catch (err) {
       setError(err.message || 'No se pudo calcular la ruta de derivación.');
@@ -282,6 +306,29 @@ export default function DoctorsManagement() {
     } finally {
       setLoadingGrafo(false);
     }
+  };
+
+  const handleConsultarRuta = async (e) => {
+    e.preventDefault();
+    await consultarRutaEntre(origenId, destinoId);
+  };
+
+  const handleSeleccionarNodoGrafo = (nodeId) => {
+    const idStr = String(nodeId);
+    setEspSeleccionada(nodeId);
+    if (!origenId || (origenId && destinoId)) {
+      setOrigenId(idStr);
+      setDestinoId('');
+      setRutaInterconsulta(null);
+      return;
+    }
+    if (origenId === idStr) {
+      setOrigenId('');
+      setRutaInterconsulta(null);
+      return;
+    }
+    setDestinoId(idStr);
+    consultarRutaEntre(origenId, idStr);
   };
 
   const handleConsultarRelacionadas = async (id) => {
@@ -350,7 +397,7 @@ export default function DoctorsManagement() {
 
       {/* Alertas Accesibles */}
       {error && (
-        <div role="alert" aria-live="polite" className="p-4 bg-rose-50 border-l-4 border-rose-600 rounded-r-xl flex items-start gap-3 shadow-xs">
+        <div role="alert" aria-live="polite" className="p-4 bg-rose-50 border border-rose-200 rounded-xl flex items-start gap-3 shadow-xs">
           <span className="material-symbols-outlined text-rose-600 text-[20px] shrink-0 mt-0.5" aria-hidden="true">
             error
           </span>
@@ -359,7 +406,7 @@ export default function DoctorsManagement() {
       )}
 
       {success && (
-        <div role="alert" aria-live="polite" className="p-4 bg-emerald-50 border-l-4 border-emerald-600 rounded-r-xl flex items-start gap-3 shadow-xs">
+        <div role="alert" aria-live="polite" className="p-4 bg-emerald-50 border border-emerald-200 rounded-xl flex items-start gap-3 shadow-xs">
           <span className="material-symbols-outlined text-emerald-600 text-[20px] shrink-0 mt-0.5" aria-hidden="true">
             check_circle
           </span>
@@ -509,12 +556,14 @@ export default function DoctorsManagement() {
                 <input
                   id="doc-tel"
                   type="tel"
+                  inputMode="numeric"
+                  maxLength={9}
                   placeholder="987654321 (9 dígitos)"
                   value={form.telefono}
                   aria-invalid={!!fieldErrors.telefono}
                   aria-describedby={fieldErrors.telefono ? 'err-doc-tel' : undefined}
                   onChange={(e) => {
-                    setForm({ ...form, telefono: e.target.value });
+                    setForm({ ...form, telefono: sanitizeDigits(e.target.value, 9) });
                     if (fieldErrors.telefono) setFieldErrors({ ...fieldErrors, telefono: undefined });
                   }}
                   className={`w-full px-3.5 py-2.5 rounded-xl text-sm transition-all outline-none ${
@@ -650,10 +699,11 @@ export default function DoctorsManagement() {
                       <input
                         id="med-acc-pass"
                         type="password"
-                        placeholder="Mínimo 6 caracteres"
+                        maxLength={128}
+                        placeholder="Ej. Salud2026"
                         value={cuentaPass}
                         aria-invalid={!!fieldErrors.cuentaPass}
-                        aria-describedby={fieldErrors.cuentaPass ? 'err-med-pass' : undefined}
+                        aria-describedby={fieldErrors.cuentaPass ? 'err-med-pass' : 'hint-med-pass'}
                         onChange={(e) => {
                           setCuentaPass(e.target.value);
                           if (fieldErrors.cuentaPass) setFieldErrors({ ...fieldErrors, cuentaPass: undefined });
@@ -664,6 +714,7 @@ export default function DoctorsManagement() {
                             : 'border border-slate-300 bg-white text-slate-900 focus:border-[#006591] focus:ring-2 focus:ring-[#006591]/20'
                         }`}
                       />
+                      <PasswordChecklist id="hint-med-pass" password={cuentaPass} />
                       {fieldErrors.cuentaPass && (
                         <p id="err-med-pass" className="mt-1 text-[11px] text-rose-600 font-semibold flex items-center gap-1">
                           <span className="material-symbols-outlined text-[13px] shrink-0">error</span>
@@ -736,10 +787,11 @@ export default function DoctorsManagement() {
                       return (
                         <tr key={m.id} className="hover:bg-slate-50 transition-colors">
                           <td className="py-3.5 px-4 font-bold text-slate-900 flex items-center gap-3">
-                            <div className="w-9 h-9 rounded-xl bg-sky-100 text-[#006591] flex items-center justify-center font-bold text-xs shrink-0">
-                              {m.nombres.substring(0, 1)}
-                              {m.apellidos.substring(0, 1)}
-                            </div>
+                            <ProfileAvatar
+                              name={userAcc?.username || m.correo || m.cmp || `${m.nombres} ${m.apellidos}`}
+                              size={36}
+                              title={m.nombreCompleto || `${m.nombres} ${m.apellidos}`}
+                            />
                             <div>
                               <span className="block font-bold leading-tight">{m.nombreCompleto || `${m.nombres} ${m.apellidos}`}</span>
                               <span className="text-[11px] text-slate-500 font-normal">{m.correo || '-'}</span>
@@ -785,9 +837,10 @@ export default function DoctorsManagement() {
                           <td className="py-3.5 px-4 text-xs text-slate-600">{m.horarioAtencion}</td>
                           <td className="py-3.5 px-4 text-right">
                             <button
-                              onClick={() => handleDesactivarMedico(m.id, `${m.nombres} ${m.apellidos}`)}
+                              type="button"
+                              onClick={() => setMedicoParaDesactivar({ id: m.id, nombre: `${m.nombres} ${m.apellidos}` })}
                               aria-label={`Desactivar médico ${m.nombres} ${m.apellidos}`}
-                              className="px-3 py-1.5 text-xs font-bold text-rose-700 bg-rose-50 hover:bg-rose-100 rounded-lg transition-colors min-h-[36px]"
+                              className="px-3 py-1.5 text-xs font-bold text-rose-700 bg-rose-50 hover:bg-rose-100 rounded-lg transition-colors min-h-[36px] cursor-pointer"
                             >
                               Desactivar
                             </button>
@@ -955,6 +1008,17 @@ export default function DoctorsManagement() {
                 )}
               </div>
             )}
+
+            {/* Grafo SVG interactivo de Especialidades y BFS */}
+            <SpecialtyGraphVisualizer
+              nodos={especialidades}
+              aristas={grafoAristas}
+              ruta={rutaInterconsulta || []}
+              origenId={origenId}
+              destinoId={destinoId}
+              selectedId={espSeleccionada}
+              onSelectNode={handleSeleccionarNodoGrafo}
+            />
           </section>
 
           {/* Tabla de Especialidades Registradas */}
@@ -1038,25 +1102,93 @@ export default function DoctorsManagement() {
       )}
 
       {/* Modal para Crear y Asignar Credenciales Institucionales a Médico Existente */}
-      {showAssignUserModal && medicoParaUsuario && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="modal-asignar-usuario-title"
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs animate-in fade-in duration-150"
-        >
-          <div className="bg-white rounded-2xl shadow-xl border border-slate-200 w-full max-w-md p-6 space-y-5">
-            <div className="flex items-start justify-between pb-3 border-b border-slate-200">
-              <div>
-                <h3 id="modal-asignar-usuario-title" className="text-base font-bold text-slate-900 flex items-center gap-2">
-                  <span className="material-symbols-outlined text-[#006591]">key</span>
-                  Crear Credenciales de Acceso
-                </h3>
-                <p className="text-xs text-slate-600 mt-1">
-                  Para el Dr(a). <span className="font-bold text-slate-800">{medicoParaUsuario.nombres} {medicoParaUsuario.apellidos}</span>
+      <Modal
+        open={Boolean(showAssignUserModal && medicoParaUsuario)}
+        onClose={() => {
+          setShowAssignUserModal(false);
+          setMedicoParaUsuario(null);
+          setAssignErrors({});
+        }}
+        title="Crear Credenciales de Acceso"
+        subtitle={
+          medicoParaUsuario
+            ? `Dr(a). ${medicoParaUsuario.nombres} ${medicoParaUsuario.apellidos} · CMP: ${medicoParaUsuario.cmp}`
+            : ''
+        }
+        icon="key"
+        size="md"
+        titleId="modal-asignar-usuario-title"
+      >
+        <div className="space-y-4">
+          {assignErrors.general && (
+            <div role="alert" className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-800 font-medium">
+              {assignErrors.general}
+            </div>
+          )}
+
+          <form noValidate onSubmit={handleAsignarUsuario} className="space-y-4">
+            <div>
+              <label htmlFor="modal-assign-user" className="text-xs font-bold text-slate-700 block mb-1">
+                Nombre de Usuario Institucional <span className="text-rose-600">*</span>
+              </label>
+              <input
+                id="modal-assign-user"
+                type="text"
+                maxLength={50}
+                placeholder="ej. dr.roberto.gomez"
+                value={assignUser}
+                aria-invalid={!!assignErrors.assignUser}
+                aria-describedby={assignErrors.assignUser ? 'err-assign-user' : undefined}
+                onChange={(e) => {
+                  setAssignUser(e.target.value);
+                  if (assignErrors.assignUser) setAssignErrors({ ...assignErrors, assignUser: undefined });
+                }}
+                className={`w-full px-3.5 py-2.5 rounded-xl text-sm transition-all outline-none ${
+                  assignErrors.assignUser
+                    ? 'border-2 border-rose-500 bg-rose-50/20 text-slate-900 focus:border-rose-600 focus:ring-2 focus:ring-rose-500/20 shadow-xs'
+                    : 'border border-slate-300 bg-white text-slate-900 focus:border-[#006591] focus:ring-2 focus:ring-[#006591]/20'
+                }`}
+              />
+              {assignErrors.assignUser && (
+                <p id="err-assign-user" className="mt-1.5 text-xs text-rose-600 font-semibold flex items-center gap-1">
+                  <span className="material-symbols-outlined text-[15px] shrink-0">error</span>
+                  {assignErrors.assignUser}
                 </p>
-                <p className="text-[11px] text-slate-400 font-mono mt-0.5">CMP: {medicoParaUsuario.cmp}</p>
-              </div>
+              )}
+            </div>
+
+            <div>
+              <label htmlFor="modal-assign-pass" className="text-xs font-bold text-slate-700 block mb-1">
+                Contraseña de Acceso <span className="text-rose-600">*</span>
+              </label>
+              <input
+                id="modal-assign-pass"
+                type="password"
+                maxLength={128}
+                placeholder="Ej. Salud2026"
+                value={assignPass}
+                aria-invalid={!!assignErrors.assignPass}
+                aria-describedby={assignErrors.assignPass ? 'err-assign-pass' : 'hint-assign-pass'}
+                onChange={(e) => {
+                  setAssignPass(e.target.value);
+                  if (assignErrors.assignPass) setAssignErrors({ ...assignErrors, assignPass: undefined });
+                }}
+                className={`w-full px-3.5 py-2.5 rounded-xl text-sm transition-all outline-none ${
+                  assignErrors.assignPass
+                    ? 'border-2 border-rose-500 bg-rose-50/20 text-slate-900 focus:border-rose-600 focus:ring-2 focus:ring-rose-500/20 shadow-xs'
+                    : 'border border-slate-300 bg-white text-slate-900 focus:border-[#006591] focus:ring-2 focus:ring-[#006591]/20'
+                }`}
+              />
+              <PasswordChecklist id="hint-assign-pass" password={assignPass} />
+              {assignErrors.assignPass && (
+                <p id="err-assign-pass" className="mt-1.5 text-xs text-rose-600 font-semibold flex items-start gap-1">
+                  <span className="material-symbols-outlined text-[15px] shrink-0 mt-[1px]">error</span>
+                  <span>{assignErrors.assignPass}</span>
+                </p>
+              )}
+            </div>
+
+            <div className="flex items-center justify-end gap-3 pt-3 border-t border-slate-200">
               <button
                 type="button"
                 onClick={() => {
@@ -1064,103 +1196,39 @@ export default function DoctorsManagement() {
                   setMedicoParaUsuario(null);
                   setAssignErrors({});
                 }}
-                className="text-slate-400 hover:text-slate-600 p-1 rounded-lg transition-colors cursor-pointer"
-                aria-label="Cerrar modal"
+                className="px-4 py-2.5 text-xs font-bold text-slate-600 hover:text-slate-800 bg-slate-100 hover:bg-slate-200 rounded-xl transition-all cursor-pointer min-h-[40px]"
               >
-                <span className="material-symbols-outlined text-[20px]">close</span>
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                disabled={asignando}
+                className="px-5 py-2.5 text-xs font-bold text-white bg-[#006591] hover:bg-[#004d70] disabled:opacity-60 rounded-xl shadow-xs transition-all flex items-center gap-1.5 min-h-[40px] cursor-pointer"
+              >
+                <span className="material-symbols-outlined text-[16px]">check</span>
+                {asignando ? 'Creando credenciales...' : 'Crear y Vincular Credenciales'}
               </button>
             </div>
-
-            {assignErrors.general && (
-              <div role="alert" className="p-3 bg-rose-50 border-l-4 border-rose-600 rounded-r-xl text-xs text-rose-800 font-medium">
-                {assignErrors.general}
-              </div>
-            )}
-
-            <form noValidate onSubmit={handleAsignarUsuario} className="space-y-4">
-              <div>
-                <label htmlFor="modal-assign-user" className="text-xs font-bold text-slate-700 block mb-1">
-                  Nombre de Usuario Institucional <span className="text-rose-600">*</span>
-                </label>
-                <input
-                  id="modal-assign-user"
-                  type="text"
-                  placeholder="ej. cristiano.ronaldo"
-                  value={assignUser}
-                  aria-invalid={!!assignErrors.assignUser}
-                  aria-describedby={assignErrors.assignUser ? 'err-assign-user' : undefined}
-                  onChange={(e) => {
-                    setAssignUser(e.target.value);
-                    if (assignErrors.assignUser) setAssignErrors({ ...assignErrors, assignUser: undefined });
-                  }}
-                  className={`w-full px-3.5 py-2.5 rounded-xl text-sm transition-all outline-none ${
-                    assignErrors.assignUser
-                      ? 'border-2 border-rose-500 bg-rose-50/20 text-slate-900 focus:border-rose-600 focus:ring-2 focus:ring-rose-500/20 shadow-xs'
-                      : 'border border-slate-300 bg-white text-slate-900 focus:border-[#006591] focus:ring-2 focus:ring-[#006591]/20'
-                  }`}
-                />
-                {assignErrors.assignUser && (
-                  <p id="err-assign-user" className="mt-1.5 text-xs text-rose-600 font-semibold flex items-center gap-1">
-                    <span className="material-symbols-outlined text-[15px] shrink-0">error</span>
-                    {assignErrors.assignUser}
-                  </p>
-                )}
-              </div>
-
-              <div>
-                <label htmlFor="modal-assign-pass" className="text-xs font-bold text-slate-700 block mb-1">
-                  Contraseña de Acceso <span className="text-rose-600">*</span>
-                </label>
-                <input
-                  id="modal-assign-pass"
-                  type="password"
-                  placeholder="Mínimo 6 caracteres"
-                  value={assignPass}
-                  aria-invalid={!!assignErrors.assignPass}
-                  aria-describedby={assignErrors.assignPass ? 'err-assign-pass' : undefined}
-                  onChange={(e) => {
-                    setAssignPass(e.target.value);
-                    if (assignErrors.assignPass) setAssignErrors({ ...assignErrors, assignPass: undefined });
-                  }}
-                  className={`w-full px-3.5 py-2.5 rounded-xl text-sm transition-all outline-none ${
-                    assignErrors.assignPass
-                      ? 'border-2 border-rose-500 bg-rose-50/20 text-slate-900 focus:border-rose-600 focus:ring-2 focus:ring-rose-500/20 shadow-xs'
-                      : 'border border-slate-300 bg-white text-slate-900 focus:border-[#006591] focus:ring-2 focus:ring-[#006591]/20'
-                  }`}
-                />
-                {assignErrors.assignPass && (
-                  <p id="err-assign-pass" className="mt-1.5 text-xs text-rose-600 font-semibold flex items-center gap-1">
-                    <span className="material-symbols-outlined text-[15px] shrink-0">error</span>
-                    {assignErrors.assignPass}
-                  </p>
-                )}
-              </div>
-
-              <div className="flex items-center justify-end gap-3 pt-3 border-t border-slate-200">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowAssignUserModal(false);
-                    setMedicoParaUsuario(null);
-                    setAssignErrors({});
-                  }}
-                  className="px-4 py-2.5 text-xs font-bold text-slate-600 hover:text-slate-800 bg-slate-100 hover:bg-slate-200 rounded-xl transition-all cursor-pointer min-h-[40px]"
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="submit"
-                  disabled={asignando}
-                  className="px-5 py-2.5 text-xs font-bold text-white bg-[#006591] hover:bg-[#004d70] disabled:opacity-60 rounded-xl shadow-xs transition-all flex items-center gap-1.5 min-h-[40px] cursor-pointer"
-                >
-                  <span className="material-symbols-outlined text-[16px]">check</span>
-                  {asignando ? 'Creando credenciales...' : 'Crear y Vincular Credenciales'}
-                </button>
-              </div>
-            </form>
-          </div>
+          </form>
         </div>
-      )}
+      </Modal>
+
+      {/* Confirmación para Desactivar Médico */}
+      <ConfirmDialog
+        open={Boolean(medicoParaDesactivar)}
+        onClose={() => setMedicoParaDesactivar(null)}
+        onConfirm={handleConfirmarDesactivarMedico}
+        title="Desactivar Profesional Médico"
+        subtitle={medicoParaDesactivar ? `Dr(a). ${medicoParaDesactivar.nombre}` : ''}
+        message={
+          medicoParaDesactivar
+            ? `¿Estás seguro de que deseas desactivar al médico Dr(a). ${medicoParaDesactivar.nombre}? No aparecerá disponible para nuevas citas.`
+            : ''
+        }
+        confirmLabel="Desactivar médico"
+        variant="danger"
+        loading={desactivandoMedico}
+      />
     </div>
   );
 }

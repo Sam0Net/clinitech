@@ -8,9 +8,9 @@ import jakarta.validation.constraints.Size; // Usado para validar las longitudes
 
 // DTO para la creación administrativa de nuevas cuentas de usuario vinculadas a médicos o pacientes.
 public record CrearUsuarioRequest(
-    @NotBlank @Size(min = 4, max = 50) String username,
-    @NotBlank @Size(min = 8, max = 128, message = "La contraseña debe tener entre 8 y 128 caracteres") @Pattern(regexp = "^(?=.*[a-z])(?=.*[A-Z])(?=.*\\d).*$", message = "La contraseña debe contener al menos una letra mayúscula, una minúscula y un número") String password,
-    @NotNull RolUsuario rol, 
-    Long pacienteId, 
+    @NotBlank(message = "El nombre de usuario es obligatorio") @Size(min = 4, max = 50, message = "El nombre de usuario debe tener entre 4 y 50 caracteres") String username,
+    @NotBlank(message = "La contraseña es obligatoria") @Size(min = 8, max = 128, message = "La contraseña debe tener entre 8 y 128 caracteres") @Pattern(regexp = "^(?=.*[a-z])(?=.*[A-Z])(?=.*\\d).*$", message = "La contraseña debe contener al menos una letra mayúscula, una minúscula y un número") String password,
+    @NotNull(message = "El rol del usuario es obligatorio") RolUsuario rol,
+    Long pacienteId,
     Long medicoId) {
 }

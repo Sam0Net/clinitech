@@ -14,6 +14,8 @@ import com.utp.clinitech.dto.PageResponse; // Usado para enviar respuestas pagin
 import com.utp.clinitech.exception.ApiException; // Usado para manejar excepciones específicas de la API.
 import com.utp.clinitech.model.Paciente; // Usado para representar la entidad de paciente en la base de datos.
 import com.utp.clinitech.model.Usuario; // Usado para representar la entidad de usuario en la base de datos.
+import com.utp.clinitech.model.enums.ModuloAuditoria;
+import com.utp.clinitech.model.enums.ResultadoAuditoria;
 import com.utp.clinitech.model.enums.RolUsuario; // Usado para representar los roles de usuario en la aplicación.
 import jakarta.annotation.PostConstruct; // Usado para ejecutar un método después de que la clase haya sido construida y sus dependencias inyectadas.
 import java.util.List; // Usado para trabajar con listas de objetos.
@@ -25,19 +27,21 @@ public class PacienteService {
   private final PacienteDAO pacientes; // DAO para operaciones de persistencia sobre la tabla de pacientes.
   private final CitaDAO citas; // DAO para verificar la relación entre médico y paciente a través de sus citas.
   private final CurrentUserService currentUser; // Servicio utilitario para validar usuario autenticado y sus permisos.
+  private final AuditoriaService auditoria;
   private final ArbolBusquedaPacientes arbolPacientes = new ArbolBusquedaPacientes(); // Estructura ABB en memoria para búsquedas O(log n) y listado ordenado.
 
   // Constructor que recibe las dependencias requeridas mediante inyección de Spring.
-  public PacienteService(PacienteDAO pacientes, CitaDAO citas, CurrentUserService currentUser) {
+  public PacienteService(PacienteDAO pacientes, CitaDAO citas, CurrentUserService currentUser, AuditoriaService auditoria) {
     this.pacientes = pacientes;
     this.citas = citas;
     this.currentUser = currentUser;
+    this.auditoria = auditoria;
   }
 
-  // Se ejecuta tras iniciar el servicio: carga todos los pacientes activos de la BD al Árbol Binario de Búsqueda.
+  // Se ejecuta tras iniciar el servicio: carga solo pacientes activos de la BD al Árbol Binario de Búsqueda.
   @PostConstruct
   public void inicializarArbol() {
-    pacientes.findAll().stream().filter(p -> p.isActivo()).forEach(arbolPacientes::insertar); // Inserta cada paciente activo en el árbol.
+    pacientes.findByActivoTrue().forEach(arbolPacientes::insertar);
   }
 
   // Búsqueda rápida en memoria O(log n) por DNI usando el Árbol Binario de Búsqueda (restringido a gestión clínica).
@@ -68,9 +72,11 @@ public class PacienteService {
   // Búsqueda y listado paginado en base de datos ordenado alfabéticamente por apellidos.
   public PageResponse<PacienteResponse> listar(String q, int page, int size) {
     currentUser.requireRole(currentUser.required(), RolUsuario.ADMIN, RolUsuario.RECEPCIONISTA, RolUsuario.MEDICO); // Exclusivo para personal clínico y administrativo.
+    int paginaSegura = Math.max(0, page);
+    int tamanioSeguro = Math.min(Math.max(1, size), 100);
     Page<Paciente> result = pacientes.buscarActivos(q == null ? "" : q.trim(),
-        PageRequest.of(page, Math.min(size, 100), Sort.by("apellidos").ascending()));
-    return PageResponse.from(result.map(p -> ApiMapper.paciente(p))); // Retorna resultado encapsulado con metadatos de paginación.
+        PageRequest.of(paginaSegura, tamanioSeguro, Sort.by("apellidos").ascending()));
+    return PageResponse.from(result.map(ApiMapper::paciente)); // Retorna resultado encapsulado con metadatos de paginación.
   }
 
   // Obtiene la ficha de un paciente verificando estrictamente las políticas de privacidad y acceso.
@@ -86,22 +92,30 @@ public class PacienteService {
     return ApiMapper.paciente(paciente);
   }
 
-  // Registra un nuevo paciente en base de datos y lo sincroniza de inmediato en el Árbol Binario de Búsqueda.
+  // Registra un nuevo paciente en base de datos y lo sincroniza en el Árbol Binario tras el commit.
   @Transactional
   public PacienteResponse crear(PacienteRequest request) {
-    currentUser.requireRole(currentUser.required(), RolUsuario.ADMIN, RolUsuario.RECEPCIONISTA);
-    if (pacientes.findByDni(request.dni()).isPresent())
+    Usuario actor = currentUser.required();
+    currentUser.requireRole(actor, RolUsuario.ADMIN, RolUsuario.RECEPCIONISTA);
+    String dniLimpio = request.dni().trim();
+    String correoLimpio = request.correo().trim().toLowerCase();
+    if (pacientes.findByDni(dniLimpio).isPresent())
       throw new ApiException(HttpStatus.CONFLICT, "El DNI ya está registrado");
+    if (pacientes.existsByCorreoIgnoreCase(correoLimpio))
+      throw new ApiException(HttpStatus.CONFLICT, "El correo electrónico ya está registrado");
     Paciente paciente = new Paciente();
-    paciente.actualizar(request.dni(), request.nombres().trim(), request.apellidos().trim(), request.fechaNacimiento(),
-        request.telefono(), request.correo().trim().toLowerCase(), request.direccion(), request.alergias(),
+    paciente.actualizar(dniLimpio, request.nombres().trim(), request.apellidos().trim(), request.fechaNacimiento(),
+        request.telefono().trim(), correoLimpio, request.direccion(), request.alergias(),
         request.historialMedico());
     Paciente guardado = pacientes.save(paciente); // Persiste en PostgreSQL.
-    arbolPacientes.insertar(guardado); // Inserta el nuevo paciente en el Árbol en memoria O(log n).
+    sincronizarDespuesDeCommit(() -> arbolPacientes.insertar(guardado));
+    auditoria.registrar(actor, ModuloAuditoria.PACIENTES, "CREAR_PACIENTE", "Paciente", guardado.getId(),
+        ResultadoAuditoria.EXITO,
+        "Paciente registrado: " + guardado.nombreCompleto() + " (DNI " + guardado.getDni() + ")");
     return ApiMapper.paciente(guardado);
   }
 
-  // Actualiza los datos del paciente y sincroniza los cambios en el Árbol Binario.
+  // Actualiza los datos del paciente y sincroniza los cambios en el Árbol Binario tras el commit.
   @Transactional
   public PacienteResponse actualizar(Long id, PacienteRequest request) {
     Usuario actor = currentUser.required();
@@ -111,10 +125,16 @@ public class PacienteService {
       throw new ApiException(HttpStatus.FORBIDDEN, "No puedes modificar este paciente");
     Paciente paciente = buscar(id);
 
-    // Valida que el nuevo DNI no esté en uso por otro paciente
+    // Valida que el nuevo DNI y correo no estén en uso por otro paciente
+    String dniAnterior = paciente.getDni();
     String nuevoDni = request.dni().trim();
-    if (!paciente.getDni().equalsIgnoreCase(nuevoDni) && pacientes.findByDni(nuevoDni).isPresent()) {
+    String nuevoCorreo = request.correo().trim().toLowerCase();
+    if (!dniAnterior.equalsIgnoreCase(nuevoDni) && pacientes.findByDni(nuevoDni).isPresent()) {
       throw new ApiException(HttpStatus.CONFLICT, "El DNI ya está registrado por otro paciente");
+    }
+    if (!paciente.getCorreo().equalsIgnoreCase(nuevoCorreo)
+        && pacientes.findByCorreoIgnoreCase(nuevoCorreo).filter(p -> !p.getId().equals(id)).isPresent()) {
+      throw new ApiException(HttpStatus.CONFLICT, "El correo electrónico ya está registrado por otro paciente");
     }
 
     // Un paciente no puede auto-modificar su historial médico oficial; solo ADMIN o RECEPCIONISTA/MÉDICO
@@ -122,35 +142,47 @@ public class PacienteService {
         ? paciente.getHistorialMedico()
         : request.historialMedico();
 
-    // Si cambió el DNI, actualiza la clave en el Árbol Binario de búsqueda
-    if (!paciente.getDni().equalsIgnoreCase(nuevoDni)) {
-      arbolPacientes.eliminar(paciente.getDni());
-    }
-
     paciente.actualizar(nuevoDni, request.nombres().trim(), request.apellidos().trim(), request.fechaNacimiento(),
-        request.telefono().trim(), request.correo().trim().toLowerCase(), request.direccion(), request.alergias(),
+        request.telefono().trim(), nuevoCorreo, request.direccion(), request.alergias(),
         historialMedico);
-    arbolPacientes.insertar(paciente); // Actualiza la referencia del paciente en el árbol.
+    boolean cambioDni = !dniAnterior.equalsIgnoreCase(nuevoDni);
+    sincronizarDespuesDeCommit(() -> {
+      if (cambioDni) {
+        arbolPacientes.eliminar(dniAnterior);
+      }
+      arbolPacientes.insertar(paciente);
+    });
+    auditoria.registrar(actor, ModuloAuditoria.PACIENTES, "ACTUALIZAR_PACIENTE", "Paciente", paciente.getId(),
+        ResultadoAuditoria.EXITO,
+        "Ficha actualizada para " + paciente.nombreCompleto() + " (DNI " + paciente.getDni() + ")");
     return ApiMapper.paciente(paciente);
   }
 
-  // Da de baja lógica a un paciente en la base de datos y lo elimina del índice del Árbol Binario.
+  // Da de baja lógica a un paciente en la base de datos y lo elimina del índice del Árbol Binario tras el commit.
   @Transactional
   public void desactivar(Long id) {
-    currentUser.requireRole(currentUser.required(), RolUsuario.ADMIN);
+    Usuario actor = currentUser.required();
+    currentUser.requireRole(actor, RolUsuario.ADMIN);
     Paciente paciente = buscar(id);
+    String dni = paciente.getDni();
     paciente.cambiarEstado(false); // Inactiva lógicamente el registro.
-    arbolPacientes.eliminar(paciente.getDni()); // Elimina el nodo del Árbol Binario O(log n).
+    sincronizarDespuesDeCommit(() -> arbolPacientes.eliminar(dni));
+    auditoria.registrar(actor, ModuloAuditoria.PACIENTES, "DESACTIVAR_PACIENTE", "Paciente", paciente.getId(),
+        ResultadoAuditoria.EXITO,
+        "Paciente desactivado: " + paciente.nombreCompleto() + " (DNI " + dni + ")");
   }
 
-  // Registra un nuevo paciente desde el flujo de autoregistro público y lo indexa en el árbol.
+  // Registra un nuevo paciente desde el flujo de autoregistro público y lo indexa en el árbol tras el commit.
   @Transactional
   public Paciente registrarNuevoPaciente(Paciente paciente) {
     if (pacientes.findByDni(paciente.getDni()).isPresent()) {
       throw new ApiException(HttpStatus.CONFLICT, "El DNI ya está registrado");
     }
+    if (pacientes.existsByCorreoIgnoreCase(paciente.getCorreo())) {
+      throw new ApiException(HttpStatus.CONFLICT, "El correo electrónico ya está registrado");
+    }
     Paciente guardado = pacientes.save(paciente);
-    arbolPacientes.insertar(guardado); // Sincroniza en el Árbol Binario.
+    sincronizarDespuesDeCommit(() -> arbolPacientes.insertar(guardado));
     return guardado;
   }
 
@@ -162,11 +194,16 @@ public class PacienteService {
   // Elimina físicamente un paciente y su nodo del Árbol Binario siempre que no posea citas registradas.
   @Transactional
   public void eliminarSiNoTieneCitas(Long id) {
-    if (citas.findByPacienteIdOrderByFechaHoraDesc(id).isEmpty()) {
+    if (!citas.existsByPacienteId(id)) {
       pacientes.findById(id).ifPresent(p -> {
-        arbolPacientes.eliminar(p.getDni());
+        String dni = p.getDni();
         pacientes.delete(p);
+        TransactionCallbacks.afterCommit(() -> arbolPacientes.eliminar(dni));
       });
     }
+  }
+
+  private void sincronizarDespuesDeCommit(Runnable accion) {
+    TransactionCallbacks.afterCommit(accion);
   }
 }

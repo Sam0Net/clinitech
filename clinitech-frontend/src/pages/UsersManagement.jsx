@@ -1,7 +1,21 @@
 import { useState, useEffect } from 'react';
 import { api } from '../api';
+import Modal from '../components/Modal';
+import ConfirmDialog from '../components/ConfirmDialog';
+import PasswordChecklist from '../components/PasswordChecklist';
+import ProfileAvatar from '../components/ProfileAvatar';
+import { useToast } from '../components/ToastProvider';
+import { validatePassword, validateUsername } from '../utils/validation';
+
+const ROLE_LABELS = {
+  ADMIN: 'Administrador',
+  MEDICO: 'Médico',
+  RECEPCIONISTA: 'Recepción',
+  PACIENTE: 'Paciente',
+};
 
 export default function UsersManagement() {
+  const toast = useToast();
   const currentUser = JSON.parse(localStorage.getItem('clinitech_user') || '{}');
 
   const [usuarios, setUsuarios] = useState([]);
@@ -17,6 +31,8 @@ export default function UsersManagement() {
   // Modal Crear Usuario
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [guardando, setGuardando] = useState(false);
+  const [showCreatePassword, setShowCreatePassword] = useState(false);
+  const [createErrors, setCreateErrors] = useState({});
   const [createForm, setCreateForm] = useState({
     username: '',
     password: '',
@@ -28,10 +44,15 @@ export default function UsersManagement() {
   const [showResetModal, setShowResetModal] = useState(false);
   const [userToReset, setUserToReset] = useState(null);
   const [newPassword, setNewPassword] = useState('');
+  const [showResetPassword, setShowResetPassword] = useState(false);
+  const [resetError, setResetError] = useState('');
   const [reseteando, setReseteando] = useState(false);
 
-  // Modal Eliminar Usuario
-  const [showDeleteModal, setShowDeleteModal] = useState(false);
+  // Confirmación Cambiar Estado
+  const [userToToggle, setUserToToggle] = useState(null);
+  const [cambiandoEstado, setCambiandoEstado] = useState(false);
+
+  // Confirmación Eliminar Usuario
   const [userToDelete, setUserToDelete] = useState(null);
   const [eliminando, setEliminando] = useState(false);
 
@@ -59,6 +80,7 @@ export default function UsersManagement() {
 
   useEffect(() => {
     cargarDatos();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rolFiltro]);
 
   const handleBuscar = (e) => {
@@ -70,6 +92,22 @@ export default function UsersManagement() {
     e.preventDefault();
     setError('');
     setSuccess('');
+
+    const errors = {};
+    const userErr = validateUsername(createForm.username);
+    if (userErr) errors.username = userErr;
+    const passErr = validatePassword(createForm.password);
+    if (passErr) errors.password = passErr;
+    if (createForm.rol === 'MEDICO' && !createForm.medicoId) {
+      errors.medicoId = 'Debes seleccionar el médico al que se vinculará esta cuenta.';
+    }
+
+    if (Object.keys(errors).length > 0) {
+      setCreateErrors(errors);
+      return;
+    }
+
+    setCreateErrors({});
     setGuardando(true);
     try {
       const payload = {
@@ -85,7 +123,9 @@ export default function UsersManagement() {
         body: payload,
       });
 
-      setSuccess(`Cuenta institucional para "${createForm.username}" creada exitosamente con perfil ${createForm.rol}.`);
+      const msg = `Cuenta institucional "@${createForm.username.trim()}" creada con perfil ${ROLE_LABELS[createForm.rol] || createForm.rol}.`;
+      setSuccess(msg);
+      toast.success(msg);
       setShowCreateModal(false);
       setCreateForm({
         username: '',
@@ -93,43 +133,57 @@ export default function UsersManagement() {
         rol: 'RECEPCIONISTA',
         medicoId: '',
       });
+      setShowCreatePassword(false);
       cargarDatos();
     } catch (err) {
-      setError(err.message || 'No se pudo crear la cuenta de usuario.');
+      if (err.fields && Object.keys(err.fields).length > 0) {
+        setCreateErrors(err.fields);
+      } else if (err.status === 409) {
+        setCreateErrors({ username: err.message || 'Este nombre de usuario ya existe.' });
+      } else {
+        setCreateErrors({ general: err.message || 'No se pudo crear la cuenta de usuario.' });
+      }
     } finally {
       setGuardando(false);
     }
   };
 
-  const handleToggleEstado = async (u) => {
-    if (u.id === currentUser.userId) {
-      setError('No puedes desactivar tu propia cuenta activa.');
-      return;
-    }
-    const nuevoEstado = !u.activo;
-    const confirmMsg = nuevoEstado
-      ? `¿Deseas reactivar el acceso de "${u.username}"?`
-      : `¿Estás seguro de inhabilitar el acceso de "${u.username}"? No podrá iniciar sesión hasta que sea reactivado.`;
-
-    if (!window.confirm(confirmMsg)) return;
-
+  const handleConfirmToggleEstado = async () => {
+    if (!userToToggle) return;
+    const nuevoEstado = !userToToggle.activo;
     setError('');
     setSuccess('');
+    setCambiandoEstado(true);
     try {
-      await api(`/api/auth/usuarios/${u.id}/estado`, {
+      await api(`/api/auth/usuarios/${userToToggle.id}/estado`, {
         method: 'PATCH',
         body: { activo: nuevoEstado },
       });
-      setSuccess(`El estado de "${u.username}" fue actualizado a ${nuevoEstado ? 'Activo' : 'Inactivo'}.`);
+      const msg = `Acceso de "@${userToToggle.username}" actualizado a ${nuevoEstado ? 'Activo' : 'Inactivo'}.`;
+      setSuccess(msg);
+      toast.success(msg);
+      setUserToToggle(null);
       cargarDatos();
     } catch (err) {
-      setError(err.message || 'No se pudo actualizar el estado del usuario.');
+      const msg = err.message || 'No se pudo actualizar el estado del usuario.';
+      setError(msg);
+      toast.error(msg);
+    } finally {
+      setCambiandoEstado(false);
     }
   };
 
   const handleResetPassword = async (e) => {
     e.preventDefault();
     if (!userToReset) return;
+
+    const passErr = validatePassword(newPassword);
+    if (passErr) {
+      setResetError(passErr);
+      return;
+    }
+
+    setResetError('');
     setError('');
     setSuccess('');
     setReseteando(true);
@@ -138,12 +192,15 @@ export default function UsersManagement() {
         method: 'PATCH',
         body: { password: newPassword },
       });
-      setSuccess(`Contraseña restablecida con éxito para el usuario "${userToReset.username}".`);
+      const msg = `Contraseña restablecida con éxito para "@${userToReset.username}".`;
+      setSuccess(msg);
+      toast.success(msg);
       setShowResetModal(false);
       setUserToReset(null);
       setNewPassword('');
+      setShowResetPassword(false);
     } catch (err) {
-      setError(err.message || 'No se pudo restablecer la contraseña.');
+      setResetError(err.fields?.password || err.message || 'No se pudo restablecer la contraseña.');
     } finally {
       setReseteando(false);
     }
@@ -152,8 +209,8 @@ export default function UsersManagement() {
   const handleEliminarUsuario = async () => {
     if (!userToDelete) return;
     if (userToDelete.id === currentUser.userId) {
-      setError('No puedes eliminar tu propia cuenta activa.');
-      setShowDeleteModal(false);
+      toast.error('No puedes eliminar tu propia cuenta activa.');
+      setUserToDelete(null);
       return;
     }
     setError('');
@@ -163,12 +220,15 @@ export default function UsersManagement() {
       await api(`/api/auth/usuarios/${userToDelete.id}`, {
         method: 'DELETE',
       });
-      setSuccess(`Usuario "${userToDelete.username}" eliminado definitivamente del sistema.`);
-      setShowDeleteModal(false);
+      const msg = `Usuario "@${userToDelete.username}" eliminado definitivamente del sistema.`;
+      setSuccess(msg);
+      toast.success(msg);
       setUserToDelete(null);
       cargarDatos();
     } catch (err) {
-      setError(err.message || 'No se pudo eliminar el usuario.');
+      const msg = err.message || 'No se pudo eliminar el usuario.';
+      setError(msg);
+      toast.error(msg);
     } finally {
       setEliminando(false);
     }
@@ -181,7 +241,7 @@ export default function UsersManagement() {
   const totalAdmins = usuarios.filter((u) => u.rol === 'ADMIN').length;
 
   return (
-    <div className="space-y-8 animate-in fade-in duration-200">
+    <div className="space-y-8 animate-in fade-in">
       {/* Encabezado y Acción Principal */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 pb-2 border-b border-slate-200">
         <div>
@@ -189,7 +249,7 @@ export default function UsersManagement() {
             Gestión de Usuarios y Accesos
           </h1>
           <p className="text-sm text-slate-600 mt-1">
-            Administración centralizada de cuentas del personal hospitalario (Recepcionistas, Médicos, Administradores).
+            Administración centralizada de cuentas del personal hospitalario (Recepción, Médicos, Administradores).
           </p>
         </div>
 
@@ -197,9 +257,11 @@ export default function UsersManagement() {
           type="button"
           onClick={() => {
             setError('');
+            setCreateErrors({});
+            setShowCreatePassword(false);
             setShowCreateModal(true);
           }}
-          className="self-start sm:self-auto inline-flex items-center gap-2 px-5 py-2.5 bg-[#006591] hover:bg-[#004d70] text-white rounded-xl text-xs font-bold transition-all shadow-sm active:scale-95 min-h-[44px]"
+          className="self-start sm:self-auto inline-flex items-center gap-2 px-5 py-2.5 bg-[#006591] hover:bg-[#004d70] text-white rounded-xl text-xs font-bold transition-all shadow-sm active:scale-95 min-h-[44px] cursor-pointer"
         >
           <span className="material-symbols-outlined text-[20px]" aria-hidden="true">
             person_add
@@ -213,12 +275,22 @@ export default function UsersManagement() {
         <div
           role="alert"
           aria-live="polite"
-          className="p-4 bg-rose-50 border-l-4 border-rose-600 rounded-r-xl flex items-start gap-3 shadow-xs"
+          className="p-4 bg-rose-50 border border-rose-200 rounded-xl flex items-start justify-between gap-3 shadow-xs"
         >
-          <span className="material-symbols-outlined text-rose-600 text-[20px] shrink-0 mt-0.5" aria-hidden="true">
-            error
-          </span>
-          <div className="text-xs text-rose-800 font-medium">{error}</div>
+          <div className="flex items-start gap-3">
+            <span className="material-symbols-outlined text-rose-600 text-[20px] shrink-0 mt-0.5" aria-hidden="true">
+              error
+            </span>
+            <div className="text-xs text-rose-800 font-medium">{error}</div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setError('')}
+            aria-label="Cerrar alerta"
+            className="text-rose-400 hover:text-rose-700 cursor-pointer"
+          >
+            <span className="material-symbols-outlined text-[18px]">close</span>
+          </button>
         </div>
       )}
 
@@ -226,12 +298,22 @@ export default function UsersManagement() {
         <div
           role="alert"
           aria-live="polite"
-          className="p-4 bg-emerald-50 border-l-4 border-emerald-600 rounded-r-xl flex items-start gap-3 shadow-xs"
+          className="p-4 bg-emerald-50 border border-emerald-200 rounded-xl flex items-start justify-between gap-3 shadow-xs"
         >
-          <span className="material-symbols-outlined text-emerald-600 text-[20px] shrink-0 mt-0.5" aria-hidden="true">
-            check_circle
-          </span>
-          <div className="text-xs text-emerald-800 font-medium">{success}</div>
+          <div className="flex items-start gap-3">
+            <span className="material-symbols-outlined text-emerald-600 text-[20px] shrink-0 mt-0.5" aria-hidden="true">
+              check_circle
+            </span>
+            <div className="text-xs text-emerald-800 font-medium">{success}</div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setSuccess('')}
+            aria-label="Cerrar notificación"
+            className="text-emerald-500 hover:text-emerald-800 cursor-pointer"
+          >
+            <span className="material-symbols-outlined text-[18px]">close</span>
+          </button>
         </div>
       )}
 
@@ -242,17 +324,17 @@ export default function UsersManagement() {
             <span className="material-symbols-outlined text-[24px]">group</span>
           </div>
           <div>
-            <span className="text-2xl font-black text-slate-900">{totalUsuarios}</span>
+            <span className="text-2xl font-extrabold text-slate-900 tabular-nums">{totalUsuarios}</span>
             <p className="text-xs text-slate-500 font-semibold">Total de Usuarios</p>
           </div>
         </div>
 
         <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs flex items-center gap-4">
-          <div className="w-12 h-12 rounded-xl bg-indigo-50 flex items-center justify-center text-indigo-700">
+          <div className="w-12 h-12 rounded-xl bg-teal-50 flex items-center justify-center text-teal-700">
             <span className="material-symbols-outlined text-[24px]">support_agent</span>
           </div>
           <div>
-            <span className="text-2xl font-black text-slate-900">{totalRecepcion}</span>
+            <span className="text-2xl font-extrabold text-slate-900 tabular-nums">{totalRecepcion}</span>
             <p className="text-xs text-slate-500 font-semibold">Recepcionistas</p>
           </div>
         </div>
@@ -262,7 +344,7 @@ export default function UsersManagement() {
             <span className="material-symbols-outlined text-[24px]">stethoscope</span>
           </div>
           <div>
-            <span className="text-2xl font-black text-slate-900">{totalMedicos}</span>
+            <span className="text-2xl font-extrabold text-slate-900 tabular-nums">{totalMedicos}</span>
             <p className="text-xs text-slate-500 font-semibold">Personal Médico</p>
           </div>
         </div>
@@ -272,7 +354,7 @@ export default function UsersManagement() {
             <span className="material-symbols-outlined text-[24px]">admin_panel_settings</span>
           </div>
           <div>
-            <span className="text-2xl font-black text-slate-900">{totalAdmins}</span>
+            <span className="text-2xl font-extrabold text-slate-900 tabular-nums">{totalAdmins}</span>
             <p className="text-xs text-slate-500 font-semibold">Administradores</p>
           </div>
         </div>
@@ -280,7 +362,6 @@ export default function UsersManagement() {
 
       {/* Barra de Filtros y Búsqueda */}
       <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-xs flex flex-col md:flex-row items-stretch md:items-center justify-between gap-4">
-        {/* Formulario de Búsqueda */}
         <form onSubmit={handleBuscar} className="flex items-center gap-2 flex-1 max-w-md">
           <div className="relative flex-1">
             <span className="material-symbols-outlined text-slate-400 text-[18px] absolute left-3 top-1/2 -translate-y-1/2">
@@ -296,7 +377,7 @@ export default function UsersManagement() {
           </div>
           <button
             type="submit"
-            className="px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold transition-colors"
+            className="px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold transition-colors cursor-pointer"
           >
             Buscar
           </button>
@@ -316,7 +397,7 @@ export default function UsersManagement() {
               key={r.id}
               type="button"
               onClick={() => setRolFiltro(r.id)}
-              className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all whitespace-nowrap ${
+              className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all whitespace-nowrap cursor-pointer ${
                 rolFiltro === r.id
                   ? 'bg-[#006591] text-white shadow-2xs'
                   : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
@@ -362,7 +443,7 @@ export default function UsersManagement() {
                   const badgeColors = {
                     ADMIN: 'bg-sky-100 text-[#006591] border-sky-200',
                     MEDICO: 'bg-emerald-100 text-emerald-800 border-emerald-200',
-                    RECEPCIONISTA: 'bg-indigo-100 text-indigo-800 border-indigo-200',
+                    RECEPCIONISTA: 'bg-teal-100 text-teal-800 border-teal-200',
                     PACIENTE: 'bg-slate-100 text-slate-700 border-slate-200',
                   };
 
@@ -370,21 +451,15 @@ export default function UsersManagement() {
                     <tr key={u.id} className="hover:bg-slate-50/60 transition-colors">
                       <td className="py-3.5 px-4 font-bold text-slate-900">
                         <div className="flex items-center gap-2.5">
-                          <div className="w-8 h-8 rounded-full bg-slate-100 text-slate-600 flex items-center justify-center shrink-0">
-                            <span className="material-symbols-outlined text-[18px]">
-                              {u.rol === 'MEDICO'
-                                ? 'stethoscope'
-                                : u.rol === 'RECEPCIONISTA'
-                                ? 'support_agent'
-                                : u.rol === 'ADMIN'
-                                ? 'admin_panel_settings'
-                                : 'person'}
-                            </span>
-                          </div>
+                          <ProfileAvatar
+                            name={u.username}
+                            size={34}
+                            title={u.username}
+                          />
                           <div>
                             <span className="block leading-tight font-extrabold">{u.username}</span>
                             {isCurrent && (
-                              <span className="inline-block mt-0.5 px-1.5 py-0.2 bg-emerald-100 text-emerald-800 text-[9px] font-black rounded">
+                              <span className="inline-block mt-0.5 px-1.5 py-0.5 bg-emerald-100 text-emerald-800 text-[9px] font-bold rounded">
                                 Tu cuenta activa
                               </span>
                             )}
@@ -395,10 +470,10 @@ export default function UsersManagement() {
                       <td className="py-3.5 px-4">
                         <span
                           className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${
-                            badgeColors[u.rol] || 'bg-slate-100 text-slate-700'
+                            badgeColors[u.rol] || 'bg-slate-100 text-slate-700 border-slate-200'
                           }`}
                         >
-                          {u.rol}
+                          {ROLE_LABELS[u.rol] || u.rol}
                         </span>
                       </td>
 
@@ -429,7 +504,7 @@ export default function UsersManagement() {
                         </span>
                       </td>
 
-                      <td className="py-3.5 px-4 text-slate-500 font-mono text-[11px]">
+                      <td className="py-3.5 px-4 text-slate-500 font-mono text-[11px] tabular-nums">
                         {u.ultimoAcceso
                           ? new Date(u.ultimoAcceso).toLocaleString('es-PE', {
                               dateStyle: 'short',
@@ -445,10 +520,13 @@ export default function UsersManagement() {
                             onClick={() => {
                               setUserToReset(u);
                               setNewPassword('');
+                              setResetError('');
+                              setShowResetPassword(false);
                               setShowResetModal(true);
                             }}
                             title="Restablecer contraseña"
-                            className="p-1.5 text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition-colors"
+                            aria-label={`Restablecer contraseña de ${u.username}`}
+                            className="p-1.5 text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer"
                           >
                             <span className="material-symbols-outlined text-[18px]">key</span>
                           </button>
@@ -457,8 +535,8 @@ export default function UsersManagement() {
                             <>
                               <button
                                 type="button"
-                                onClick={() => handleToggleEstado(u)}
-                                className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-colors ${
+                                onClick={() => setUserToToggle(u)}
+                                className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
                                   u.activo
                                     ? 'bg-amber-50 hover:bg-amber-100 text-amber-800'
                                     : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-700'
@@ -469,12 +547,10 @@ export default function UsersManagement() {
 
                               <button
                                 type="button"
-                                onClick={() => {
-                                  setUserToDelete(u);
-                                  setShowDeleteModal(true);
-                                }}
+                                onClick={() => setUserToDelete(u)}
                                 title="Eliminar usuario definitivamente"
-                                className="p-1.5 text-rose-600 hover:text-rose-900 hover:bg-rose-50 rounded-lg transition-colors"
+                                aria-label={`Eliminar usuario ${u.username}`}
+                                className="p-1.5 text-rose-600 hover:text-rose-900 hover:bg-rose-50 rounded-lg transition-colors cursor-pointer"
                               >
                                 <span className="material-symbols-outlined text-[18px]">delete</span>
                               </button>
@@ -491,302 +567,319 @@ export default function UsersManagement() {
         </div>
       </div>
 
-      {/* ============================================================== */}
-      {/* MODAL: CREAR NUEVO USUARIO INSTITUCIONAL (RECEPCIONISTA, ETC) */}
-      {/* ============================================================== */}
-      {showCreateModal && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="modal-crear-title"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-xs p-4 animate-in fade-in duration-150"
-        >
-          <div className="bg-white w-full max-w-md rounded-3xl shadow-2xl border border-slate-200 overflow-hidden">
-            <div className="p-6 border-b border-slate-100 flex items-center justify-between">
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-xl bg-gradient-to-tr from-[#006591] to-[#0284c7] text-white flex items-center justify-center shadow-xs">
-                  <span className="material-symbols-outlined text-[22px]">person_add</span>
-                </div>
-                <div>
-                  <h2 id="modal-crear-title" className="text-base font-extrabold text-slate-900">
-                    Nueva Cuenta Institucional
-                  </h2>
-                  <p className="text-xs text-slate-500">Crea el acceso para personal hospitalario.</p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowCreateModal(false)}
-                className="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg hover:bg-slate-100"
-              >
-                <span className="material-symbols-outlined text-[20px]">close</span>
-              </button>
+      {/* MODAL: CREAR NUEVO USUARIO INSTITUCIONAL */}
+      <Modal
+        open={showCreateModal}
+        onClose={() => {
+          setShowCreateModal(false);
+          setCreateErrors({});
+        }}
+        title="Nueva Cuenta Institucional"
+        subtitle="Crea el acceso para personal hospitalario."
+        icon="person_add"
+        size="md"
+        titleId="modal-crear-title"
+      >
+        <form onSubmit={handleCrearUsuario} noValidate className="space-y-4">
+          {createErrors.general && (
+            <div role="alert" className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-800 font-medium">
+              {createErrors.general}
             </div>
+          )}
 
-            <form onSubmit={handleCrearUsuario} className="p-6 space-y-4">
-              {/* Rol */}
-              <div>
-                <label htmlFor="modal-rol" className="text-xs font-bold text-slate-700 block mb-1">
-                  Rol del Usuario <span className="text-rose-600">*</span>
-                </label>
-                <select
-                  id="modal-rol"
-                  value={createForm.rol}
-                  onChange={(e) => setCreateForm({ ...createForm, rol: e.target.value })}
-                  className="w-full px-3 py-2.5 border border-slate-300 rounded-xl text-xs bg-white text-slate-800 font-semibold focus:border-[#006591] focus:ring-2 focus:ring-[#006591]/20 outline-none"
-                >
-                  <option value="RECEPCIONISTA">Recepcionista (Admisión, Citas en Ventanilla)</option>
-                  <option value="ADMIN">Administrador (Control total del sistema)</option>
-                  <option value="MEDICO">Médico (Atención y Diagnóstico Clínico)</option>
-                </select>
-                <p className="text-[11px] text-slate-500 mt-1">
-                  {createForm.rol === 'RECEPCIONISTA' &&
-                    'Permite registrar pacientes en el ABB, gestionar citas y monitorear triaje.'}
-                  {createForm.rol === 'ADMIN' &&
-                    'Permite gestionar especialidades, médicos, reportes y cuentas de usuario.'}
-                  {createForm.rol === 'MEDICO' &&
-                    'Permite atender la cola de triaje, llamar pacientes y emitir recetas médicas.'}
-                </p>
-              </div>
-
-              {/* Si es Médico, vinculación opcional */}
-              {createForm.rol === 'MEDICO' && (
-                <div>
-                  <label htmlFor="modal-medico" className="text-xs font-bold text-slate-700 block mb-1">
-                    Vincular a Ficha Médica
-                  </label>
-                  <select
-                    id="modal-medico"
-                    value={createForm.medicoId}
-                    onChange={(e) => setCreateForm({ ...createForm, medicoId: e.target.value })}
-                    className="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs bg-white text-slate-800 focus:border-[#006591] focus:ring-2 focus:ring-[#006591]/20 outline-none"
-                  >
-                    <option value="">-- Seleccionar médico (opcional) --</option>
-                    {medicos.map((m) => (
-                      <option key={m.id} value={m.id}>
-                        Dr(a). {m.nombres} {m.apellidos} ({m.especialidadNombre || 'Sin esp.'})
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              )}
-
-              {/* Usuario */}
-              <div>
-                <label htmlFor="modal-username" className="text-xs font-bold text-slate-700 block mb-1">
-                  Nombre de Usuario <span className="text-rose-600">*</span>
-                </label>
-                <div className="relative flex items-center bg-slate-50 border border-slate-300 rounded-xl focus-within:bg-white focus-within:border-[#006591] focus-within:ring-2 focus-within:ring-[#006591]/20 transition-all">
-                  <span className="material-symbols-outlined text-slate-400 text-[18px] pl-3 pointer-events-none select-none">
-                    person
-                  </span>
-                  <input
-                    id="modal-username"
-                    type="text"
-                    required
-                    minLength={4}
-                    placeholder="Ej. recepcion_central, admin_turno"
-                    value={createForm.username}
-                    onChange={(e) => setCreateForm({ ...createForm, username: e.target.value })}
-                    className="w-full bg-transparent px-3 py-2 text-xs text-slate-900 placeholder:text-slate-400 outline-none focus:outline-none focus:ring-0"
-                  />
-                </div>
-              </div>
-
-              {/* Contraseña */}
-              <div>
-                <label htmlFor="modal-password" className="text-xs font-bold text-slate-700 block mb-1">
-                  Contraseña Inicial <span className="text-rose-600">*</span>
-                </label>
-                <div className="relative flex items-center bg-slate-50 border border-slate-300 rounded-xl focus-within:bg-white focus-within:border-[#006591] focus-within:ring-2 focus-within:ring-[#006591]/20 transition-all">
-                  <span className="material-symbols-outlined text-slate-400 text-[18px] pl-3 pointer-events-none select-none">
-                    lock
-                  </span>
-                  <input
-                    id="modal-password"
-                    type="password"
-                    required
-                    minLength={6}
-                    placeholder="Mínimo 6 caracteres"
-                    value={createForm.password}
-                    onChange={(e) => setCreateForm({ ...createForm, password: e.target.value })}
-                    className="w-full bg-transparent px-3 py-2 text-xs text-slate-900 placeholder:text-slate-400 outline-none focus:outline-none focus:ring-0"
-                  />
-                </div>
-              </div>
-
-              {/* Botones de Acción */}
-              <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-slate-100">
-                <button
-                  type="button"
-                  onClick={() => setShowCreateModal(false)}
-                  className="px-4 py-2 border border-slate-300 text-slate-700 hover:bg-slate-100 rounded-xl text-xs font-semibold"
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="submit"
-                  disabled={guardando}
-                  className="px-5 py-2 bg-[#006591] hover:bg-[#004d70] disabled:opacity-60 text-white rounded-xl text-xs font-bold transition-all shadow-xs flex items-center gap-1.5"
-                >
-                  {guardando ? 'Creando cuenta...' : 'Crear Cuenta Institucional'}
-                </button>
-              </div>
-            </form>
+          {/* Rol */}
+          <div>
+            <label htmlFor="modal-rol" className="text-xs font-bold text-slate-700 block mb-1">
+              Rol del Usuario <span className="text-rose-600">*</span>
+            </label>
+            <select
+              id="modal-rol"
+              value={createForm.rol}
+              onChange={(e) => setCreateForm({ ...createForm, rol: e.target.value })}
+              className="w-full px-3 py-2.5 border border-slate-300 rounded-xl text-xs bg-white text-slate-800 font-semibold focus:border-[#006591] focus:ring-2 focus:ring-[#006591]/20 outline-none"
+            >
+              <option value="RECEPCIONISTA">Recepcionista (Admisión, Citas en Ventanilla)</option>
+              <option value="ADMIN">Administrador (Control total del sistema)</option>
+              <option value="MEDICO">Médico (Atención y Diagnóstico Clínico)</option>
+            </select>
+            <p className="text-[11px] text-slate-500 mt-1">
+              {createForm.rol === 'RECEPCIONISTA' &&
+                'Permite admitir nuevos pacientes, gestionar citas en ventanilla y monitorear triaje.'}
+              {createForm.rol === 'ADMIN' &&
+                'Permite gestionar especialidades, médicos, reportes y cuentas de usuario.'}
+              {createForm.rol === 'MEDICO' &&
+                'Permite atender la cola de triaje, llamar pacientes y emitir recetas médicas.'}
+            </p>
           </div>
-        </div>
-      )}
 
-      {/* ============================================================== */}
-      {/* MODAL: RESETEAR CONTRASEÑA                                     */}
-      {/* ============================================================== */}
-      {showResetModal && userToReset && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="modal-reset-title"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-xs p-4 animate-in fade-in duration-150"
-        >
-          <div className="bg-white w-full max-w-sm rounded-3xl shadow-2xl border border-slate-200 overflow-hidden">
-            <div className="p-6 border-b border-slate-100 flex items-center justify-between">
-              <div className="flex items-center gap-3">
-                <div className="w-9 h-9 rounded-xl bg-amber-500 text-white flex items-center justify-center shadow-xs">
-                  <span className="material-symbols-outlined text-[20px]">key</span>
-                </div>
-                <div>
-                  <h2 id="modal-reset-title" className="text-sm font-extrabold text-slate-900">
-                    Cambiar Contraseña
-                  </h2>
-                  <p className="text-[11px] text-slate-500">Usuario: @{userToReset.username}</p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowResetModal(false)}
-                className="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg hover:bg-slate-100"
-              >
-                <span className="material-symbols-outlined text-[18px]">close</span>
-              </button>
-            </div>
-
-            <form onSubmit={handleResetPassword} className="p-6 space-y-4">
-              <div>
-                <label htmlFor="reset-new-pass" className="text-xs font-bold text-slate-700 block mb-1">
-                  Nueva Contraseña <span className="text-rose-600">*</span>
-                </label>
-                <input
-                  id="reset-new-pass"
-                  type="password"
-                  required
-                  minLength={6}
-                  placeholder="Mínimo 6 caracteres"
-                  value={newPassword}
-                  onChange={(e) => setNewPassword(e.target.value)}
-                  className="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs bg-white text-slate-900 focus:border-[#006591] focus:ring-2 focus:ring-[#006591]/20 outline-none"
-                />
-              </div>
-
-              <div className="flex items-center justify-end gap-2.5 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setShowResetModal(false)}
-                  className="px-3.5 py-2 border border-slate-300 text-slate-700 hover:bg-slate-100 rounded-xl text-xs font-semibold"
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="submit"
-                  disabled={reseteando}
-                  className="px-4 py-2 bg-[#006591] hover:bg-[#004d70] disabled:opacity-60 text-white rounded-xl text-xs font-bold transition-all shadow-xs"
-                >
-                  {reseteando ? 'Actualizando...' : 'Actualizar Clave'}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {/* ============================================================== */}
-      {/* MODAL: ELIMINAR USUARIO DEFINITIVAMENTE                        */}
-      {/* ============================================================== */}
-      {showDeleteModal && userToDelete && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="modal-delete-title"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-xs p-4 animate-in fade-in duration-150"
-        >
-          <div className="bg-white w-full max-w-md rounded-3xl shadow-2xl border border-slate-200 overflow-hidden">
-            <div className="p-6 border-b border-slate-100 flex items-center justify-between">
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-xl bg-rose-100 text-rose-600 flex items-center justify-center shadow-xs">
-                  <span className="material-symbols-outlined text-[22px]">delete_forever</span>
-                </div>
-                <div>
-                  <h2 id="modal-delete-title" className="text-sm font-extrabold text-slate-900">
-                    Eliminar Usuario
-                  </h2>
-                  <p className="text-[11px] text-slate-500">Acción permanente e irreversible</p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => {
-                  setShowDeleteModal(false);
-                  setUserToDelete(null);
+          {/* Si es Médico, vinculación obligatoria con ficha médica */}
+          {createForm.rol === 'MEDICO' && (
+            <div>
+              <label htmlFor="modal-medico" className="text-xs font-bold text-slate-700 block mb-1">
+                Vincular a Ficha Médica <span className="text-rose-600">*</span>
+              </label>
+              <select
+                id="modal-medico"
+                required
+                aria-invalid={Boolean(createErrors.medicoId)}
+                aria-describedby={createErrors.medicoId ? 'err-modal-medico' : undefined}
+                value={createForm.medicoId}
+                onChange={(e) => {
+                  setCreateForm({ ...createForm, medicoId: e.target.value });
+                  if (createErrors.medicoId) {
+                    setCreateErrors((prev) => ({ ...prev, medicoId: undefined }));
+                  }
                 }}
-                className="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg hover:bg-slate-100"
+                className={`w-full px-3 py-2 border rounded-xl text-xs bg-white text-slate-800 outline-none ${
+                  createErrors.medicoId
+                    ? 'border-rose-500 focus:border-rose-600 focus:ring-2 focus:ring-rose-500/20'
+                    : 'border-slate-300 focus:border-[#006591] focus:ring-2 focus:ring-[#006591]/20'
+                }`}
               >
-                <span className="material-symbols-outlined text-[18px]">close</span>
+                <option value="">Selecciona un médico registrado...</option>
+                {medicos.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    Dr(a). {m.nombres} {m.apellidos} ({m.especialidad?.nombre || m.especialidadNombre || 'Sin esp.'})
+                  </option>
+                ))}
+              </select>
+              {createErrors.medicoId && (
+                <p id="err-modal-medico" role="alert" className="mt-1 text-[11px] text-rose-600 font-semibold flex items-center gap-1">
+                  <span className="material-symbols-outlined text-[13px] shrink-0">error</span>
+                  {createErrors.medicoId}
+                </p>
+              )}
+            </div>
+          )}
+
+          {/* Usuario */}
+          <div>
+            <label htmlFor="modal-username" className="text-xs font-bold text-slate-700 block mb-1">
+              Nombre de Usuario <span className="text-rose-600">*</span>
+            </label>
+            <div
+              className={`relative flex items-center rounded-xl transition-all ${
+                createErrors.username
+                  ? 'bg-rose-50/40 border border-rose-500 focus-within:bg-white focus-within:border-rose-600 focus-within:ring-2 focus-within:ring-rose-500/20'
+                  : 'bg-slate-50 border border-slate-300 focus-within:bg-white focus-within:border-[#006591] focus-within:ring-2 focus-within:ring-[#006591]/20'
+              }`}
+            >
+              <span className="material-symbols-outlined text-slate-400 text-[18px] pl-3 pointer-events-none select-none">
+                person
+              </span>
+              <input
+                id="modal-username"
+                type="text"
+                required
+                maxLength={50}
+                aria-invalid={Boolean(createErrors.username)}
+                aria-describedby={createErrors.username ? 'err-modal-username' : undefined}
+                placeholder="Ej. recepcion_central, admin_turno"
+                value={createForm.username}
+                onChange={(e) => {
+                  setCreateForm({ ...createForm, username: e.target.value });
+                  if (createErrors.username) {
+                    setCreateErrors((prev) => ({ ...prev, username: validateUsername(e.target.value) || undefined }));
+                  }
+                }}
+                className="w-full bg-transparent px-3 py-2 text-xs text-slate-900 placeholder:text-slate-400 outline-none"
+              />
+            </div>
+            {createErrors.username && (
+              <p id="err-modal-username" role="alert" className="mt-1 text-[11px] text-rose-600 font-semibold flex items-center gap-1">
+                <span className="material-symbols-outlined text-[13px] shrink-0">error</span>
+                {createErrors.username}
+              </p>
+            )}
+          </div>
+
+          {/* Contraseña */}
+          <div>
+            <label htmlFor="modal-password" className="text-xs font-bold text-slate-700 block mb-1">
+              Contraseña Inicial <span className="text-rose-600">*</span>
+            </label>
+            <div
+              className={`relative flex items-center rounded-xl transition-all ${
+                createErrors.password
+                  ? 'bg-rose-50/40 border border-rose-500 focus-within:bg-white focus-within:border-rose-600 focus-within:ring-2 focus-within:ring-rose-500/20'
+                  : 'bg-slate-50 border border-slate-300 focus-within:bg-white focus-within:border-[#006591] focus-within:ring-2 focus-within:ring-[#006591]/20'
+              }`}
+            >
+              <span className="material-symbols-outlined text-slate-400 text-[18px] pl-3 pointer-events-none select-none">
+                lock
+              </span>
+              <input
+                id="modal-password"
+                type={showCreatePassword ? 'text' : 'password'}
+                required
+                maxLength={128}
+                aria-invalid={Boolean(createErrors.password)}
+                aria-describedby={createErrors.password ? 'err-modal-password' : 'hint-modal-password'}
+                placeholder="Ej. CliniTech2026"
+                value={createForm.password}
+                onChange={(e) => {
+                  setCreateForm({ ...createForm, password: e.target.value });
+                  if (createErrors.password) {
+                    setCreateErrors((prev) => ({ ...prev, password: validatePassword(e.target.value) || undefined }));
+                  }
+                }}
+                className="w-full bg-transparent px-3 py-2 text-xs text-slate-900 placeholder:text-slate-400 outline-none"
+              />
+              <button
+                type="button"
+                onClick={() => setShowCreatePassword((prev) => !prev)}
+                aria-label={showCreatePassword ? 'Ocultar contraseña' : 'Ver contraseña'}
+                className="pr-3 text-slate-400 hover:text-slate-600 cursor-pointer"
+              >
+                <span className="material-symbols-outlined text-[18px]">
+                  {showCreatePassword ? 'visibility_off' : 'visibility'}
+                </span>
               </button>
             </div>
-
-            <div className="p-6 space-y-4">
-              <p className="text-xs text-slate-600 leading-relaxed">
-                ¿Estás seguro de que deseas eliminar permanentemente la cuenta de usuario{' '}
-                <strong className="text-slate-900 font-extrabold">@{userToDelete.username}</strong>{' '}
-                con rol <strong className="text-slate-900 font-bold">{userToDelete.rol}</strong>?
+            <PasswordChecklist id="hint-modal-password" password={createForm.password} />
+            {createErrors.password && (
+              <p id="err-modal-password" role="alert" className="mt-1 text-[11px] text-rose-600 font-semibold flex items-start gap-1">
+                <span className="material-symbols-outlined text-[13px] shrink-0 mt-[1px]">error</span>
+                <span>{createErrors.password}</span>
               </p>
-
-              <div className="p-3.5 bg-rose-50 border border-rose-200 rounded-2xl flex items-start gap-2.5">
-                <span className="material-symbols-outlined text-rose-600 text-[18px] shrink-0 mt-0.5">warning</span>
-                <p className="text-[11px] text-rose-800 leading-tight">
-                  Esta acción no se puede deshacer. Las credenciales de acceso serán eliminadas por completo del sistema.
-                </p>
-              </div>
-
-              <div className="flex items-center justify-end gap-2.5 pt-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowDeleteModal(false);
-                    setUserToDelete(null);
-                  }}
-                  className="px-4 py-2 border border-slate-300 text-slate-700 hover:bg-slate-100 rounded-xl text-xs font-semibold"
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="button"
-                  disabled={eliminando}
-                  onClick={handleEliminarUsuario}
-                  className="px-4 py-2 bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white rounded-xl text-xs font-bold transition-all shadow-xs flex items-center gap-1.5"
-                >
-                  {eliminando ? (
-                    'Eliminando...'
-                  ) : (
-                    <>
-                      <span className="material-symbols-outlined text-[16px]">delete</span>
-                      Eliminar definitivamente
-                    </>
-                  )}
-                </button>
-              </div>
-            </div>
+            )}
           </div>
-        </div>
-      )}
+
+          {/* Botones de Acción */}
+          <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-slate-100">
+            <button
+              type="button"
+              onClick={() => setShowCreateModal(false)}
+              className="px-4 py-2 border border-slate-300 text-slate-700 hover:bg-slate-100 rounded-xl text-xs font-semibold cursor-pointer"
+            >
+              Cancelar
+            </button>
+            <button
+              type="submit"
+              disabled={guardando}
+              className="px-5 py-2 bg-[#006591] hover:bg-[#004d70] disabled:opacity-60 text-white rounded-xl text-xs font-bold transition-all shadow-xs flex items-center gap-1.5 cursor-pointer"
+            >
+              {guardando ? 'Creando cuenta...' : 'Crear Cuenta Institucional'}
+            </button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* MODAL: RESETEAR CONTRASEÑA */}
+      <Modal
+        open={Boolean(showResetModal && userToReset)}
+        onClose={() => {
+          setShowResetModal(false);
+          setUserToReset(null);
+          setResetError('');
+        }}
+        title="Cambiar Contraseña"
+        subtitle={userToReset ? `Usuario: @${userToReset.username}` : ''}
+        icon="key"
+        iconTone="warning"
+        size="sm"
+        titleId="modal-reset-title"
+      >
+        <form onSubmit={handleResetPassword} noValidate className="space-y-4">
+          <div>
+            <label htmlFor="reset-new-pass" className="text-xs font-bold text-slate-700 block mb-1">
+              Nueva Contraseña <span className="text-rose-600">*</span>
+            </label>
+            <div
+              className={`relative flex items-center rounded-xl transition-all ${
+                resetError
+                  ? 'bg-rose-50/40 border border-rose-500 focus-within:bg-white focus-within:border-rose-600 focus-within:ring-2 focus-within:ring-rose-500/20'
+                  : 'bg-white border border-slate-300 focus-within:border-[#006591] focus-within:ring-2 focus-within:ring-[#006591]/20'
+              }`}
+            >
+              <input
+                id="reset-new-pass"
+                type={showResetPassword ? 'text' : 'password'}
+                required
+                maxLength={128}
+                aria-invalid={Boolean(resetError)}
+                aria-describedby={resetError ? 'err-reset-pass' : 'hint-reset-pass'}
+                placeholder="Ej. Salud2026"
+                value={newPassword}
+                onChange={(e) => {
+                  setNewPassword(e.target.value);
+                  if (resetError) setResetError(validatePassword(e.target.value));
+                }}
+                className="w-full bg-transparent px-3 py-2 text-xs text-slate-900 placeholder:text-slate-400 outline-none"
+              />
+              <button
+                type="button"
+                onClick={() => setShowResetPassword((prev) => !prev)}
+                aria-label={showResetPassword ? 'Ocultar contraseña' : 'Ver contraseña'}
+                className="pr-3 text-slate-400 hover:text-slate-600 cursor-pointer"
+              >
+                <span className="material-symbols-outlined text-[18px]">
+                  {showResetPassword ? 'visibility_off' : 'visibility'}
+                </span>
+              </button>
+            </div>
+            <PasswordChecklist id="hint-reset-pass" password={newPassword} />
+            {resetError && (
+              <p id="err-reset-pass" role="alert" className="mt-1 text-[11px] text-rose-600 font-semibold flex items-start gap-1">
+                <span className="material-symbols-outlined text-[13px] shrink-0 mt-[1px]">error</span>
+                <span>{resetError}</span>
+              </p>
+            )}
+          </div>
+
+          <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-slate-100">
+            <button
+              type="button"
+              onClick={() => setShowResetModal(false)}
+              className="px-3.5 py-2 border border-slate-300 text-slate-700 hover:bg-slate-100 rounded-xl text-xs font-semibold cursor-pointer"
+            >
+              Cancelar
+            </button>
+            <button
+              type="submit"
+              disabled={reseteando}
+              className="px-4 py-2 bg-[#006591] hover:bg-[#004d70] disabled:opacity-60 text-white rounded-xl text-xs font-bold transition-all shadow-xs cursor-pointer"
+            >
+              {reseteando ? 'Actualizando...' : 'Actualizar Clave'}
+            </button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* DIÁLOGO: CAMBIAR ESTADO DE USUARIO */}
+      <ConfirmDialog
+        open={Boolean(userToToggle)}
+        onClose={() => setUserToToggle(null)}
+        onConfirm={handleConfirmToggleEstado}
+        title={userToToggle?.activo ? 'Inhabilitar acceso' : 'Reactivar acceso'}
+        subtitle={userToToggle ? `@${userToToggle.username}` : ''}
+        message={
+          userToToggle?.activo
+            ? `¿Deseas inhabilitar el acceso de "@${userToToggle.username}"? No podrá iniciar sesión hasta que sea reactivado.`
+            : `¿Deseas reactivar el acceso de "@${userToToggle?.username}" a la plataforma?`
+        }
+        confirmLabel={userToToggle?.activo ? 'Inhabilitar' : 'Reactivar'}
+        variant={userToToggle?.activo ? 'warning' : 'primary'}
+        loading={cambiandoEstado}
+      />
+
+      {/* DIÁLOGO: ELIMINAR USUARIO DEFINITIVAMENTE */}
+      <ConfirmDialog
+        open={Boolean(userToDelete)}
+        onClose={() => setUserToDelete(null)}
+        onConfirm={handleEliminarUsuario}
+        title="Eliminar Usuario"
+        subtitle="Acción permanente e irreversible"
+        message={
+          userToDelete
+            ? `¿Estás seguro de que deseas eliminar permanentemente la cuenta "@${userToDelete.username}" (${ROLE_LABELS[userToDelete.rol] || userToDelete.rol})?`
+            : ''
+        }
+        warningNote="Esta acción no se puede deshacer. Las credenciales de acceso serán eliminadas por completo del sistema."
+        confirmLabel="Eliminar definitivamente"
+        variant="danger"
+        loading={eliminando}
+      />
     </div>
   );
 }

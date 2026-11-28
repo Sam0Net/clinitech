@@ -9,9 +9,9 @@ import jakarta.validation.constraints.Size; // Usado para limitar el tamaño del
 
 // DTO inmutable que encapsula la información requerida para agendar una nueva cita médica.
 public record CitaRequest(
-    Long pacienteId, 
-    @NotNull Long medicoId, 
-    @NotNull @Future OffsetDateTime fechaHora,
-    @NotNull PrioridadCita prioridad, 
-    @NotBlank @Size(max = 255) String motivoConsulta) {
+    Long pacienteId,
+    @NotNull(message = "Debes seleccionar un médico tratante") Long medicoId,
+    @NotNull(message = "La fecha y hora de la cita son obligatorias") @Future(message = "La fecha y hora de la cita deben ser futuras") OffsetDateTime fechaHora,
+    @NotNull(message = "La prioridad de triaje es obligatoria") PrioridadCita prioridad,
+    @NotBlank(message = "El motivo de consulta es obligatorio") @Size(max = 255, message = "El motivo de consulta no puede exceder 255 caracteres") String motivoConsulta) {
 }

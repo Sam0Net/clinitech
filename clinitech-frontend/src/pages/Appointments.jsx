@@ -1,7 +1,70 @@
 import { useEffect, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { api } from '../api';
+import Modal from '../components/Modal';
+import ConfirmDialog from '../components/ConfirmDialog';
+import PatientCombobox from '../components/PatientCombobox';
+import { SkeletonBlock, TableSkeletonRows } from '../components/Skeleton';
+import { useToast } from '../components/ToastProvider';
+import {
+  combineLocalDateAndTime,
+  getLocalIsoDate,
+  getYesterdayLocalIsoDate,
+} from '../utils/dates';
+import { sanitizeDigits, validateFields, validatePatientField } from '../utils/validation';
+
+const QUICK_PATIENT_FIELDS = ['dni', 'nombres', 'apellidos', 'fechaNacimiento', 'telefono', 'correo'];
+
+function renderEstadoBadge(estado) {
+  if (estado === 'COMPLETADA' || estado === 'ATENDIDA') {
+    return (
+      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-200">
+        <span className="material-symbols-outlined text-[13px]">check_circle</span>
+        Atendida
+      </span>
+    );
+  }
+  if (estado === 'CONFIRMADA') {
+    return (
+      <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-sky-100 text-[#006591] border border-sky-200">
+        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+        Confirmada (En sala)
+      </span>
+    );
+  }
+  if (estado === 'REPROGRAMADA') {
+    return (
+      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-cyan-100 text-cyan-900 border border-cyan-200">
+        <span className="material-symbols-outlined text-[13px]">update</span>
+        Reprogramada
+      </span>
+    );
+  }
+  if (estado === 'CANCELADA') {
+    return (
+      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-rose-100 text-rose-700 border border-rose-200">
+        <span className="material-symbols-outlined text-[13px]">cancel</span>
+        Cancelada
+      </span>
+    );
+  }
+  return (
+    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-100 text-amber-800 border border-amber-200">
+      <span className="material-symbols-outlined text-[13px]">hourglass_empty</span>
+      Pendiente
+    </span>
+  );
+}
 
 export default function Appointments() {
+  const toast = useToast();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const initialPacienteId = searchParams.get('pacienteId') || '';
+  const initialEspecialidadId = searchParams.get('especialidadId') || '';
+  const initialMedicoId = searchParams.get('medicoId') || '';
+  const initialMotivo = searchParams.get('motivo') || '';
+  const vieneDeAsistenteIA = searchParams.get('origen') === 'ia';
+
   const [citas, setCitas] = useState([]);
   const [especialidades, setEspecialidades] = useState([]);
   const [medicos, setMedicos] = useState([]);
@@ -19,22 +82,29 @@ export default function Appointments() {
   const isRecepcionista = role === 'RECEPCIONISTA';
   const isAdmin = role === 'ADMIN';
 
-  // Médicos solo visualizan su agenda y atienden; no reservan citas ni registran pacientes
+  // Médicos solo visualizan su agenda; no agendan ni ejecutan acciones de ventanilla
   const puedeAgendar = isAdmin || isRecepcionista || isPaciente;
   const puedeRegistrarPaciente = isAdmin || isRecepcionista;
   const puedeCambiarPrioridad = isAdmin || isRecepcionista;
+  const puedeGestionarVentanilla = isAdmin || isRecepcionista;
+  const puedeModificarCita = isAdmin || isRecepcionista || isPaciente;
 
-  // Filtro por especialidad
-  const [especialidadFiltro, setEspecialidadFiltro] = useState('');
+  // Para pacientes o cuando viene ?pacienteId o ?especialidadId desde Historial/Asistente IA, abrir el agendador por defecto
+  const [showFormAgendar, setShowFormAgendar] = useState(
+    () => isPaciente || Boolean(initialPacienteId) || Boolean(initialEspecialidadId)
+  );
+
+  // Filtro por especialidad (preseleccionable desde el Asistente IA)
+  const [especialidadFiltro, setEspecialidadFiltro] = useState(initialEspecialidadId);
 
   // Formulario nueva cita
   const [form, setForm] = useState({
-    pacienteId: '',
-    medicoId: '',
+    pacienteId: initialPacienteId,
+    medicoId: initialMedicoId,
     fecha: '',
     hora: '',
     prioridad: 'NORMAL',
-    motivoConsulta: '',
+    motivoConsulta: initialMotivo,
   });
 
   // Horarios disponibles consultados desde el backend
@@ -53,11 +123,20 @@ export default function Appointments() {
     alergias: '',
     historialMedico: '',
   });
+  const [pacienteErrors, setPacienteErrors] = useState({});
+  const maxBirthDate = getYesterdayLocalIsoDate();
 
   // Filtros de listado para Ventanilla y búsqueda rápida
   const [filtroTexto, setFiltroTexto] = useState('');
   const [filtroEstado, setFiltroEstado] = useState('TODAS');
   const [filtroFecha, setFiltroFecha] = useState('TODAS'); // 'TODAS' | 'HOY' | 'FUTURAS'
+
+  // Confirmación de cancelación de cita
+  const [citaParaCancelar, setCitaParaCancelar] = useState(null);
+  const [cancelandoCita, setCancelandoCita] = useState(false);
+
+  // Hora manual fallback (HH:mm en hora local cuando no hay slots precalculados)
+  const [horaManual, setHoraManual] = useState('');
 
   // Modal de Reprogramación de Citas
   const [showReprogramarModal, setShowReprogramarModal] = useState(false);
@@ -114,12 +193,25 @@ export default function Appointments() {
 
   const handleMedicoChange = (id) => {
     setForm((prev) => ({ ...prev, medicoId: id, hora: '' }));
+    setHoraManual('');
     if (form.fecha) consultarDisponibilidad(id, form.fecha);
   };
 
   const handleFechaChange = (f) => {
     setForm((prev) => ({ ...prev, fecha: f, hora: '' }));
+    setHoraManual('');
     if (form.medicoId) consultarDisponibilidad(form.medicoId, f);
+  };
+
+  const handlePacienteFieldChange = (field, rawValue) => {
+    let value = rawValue;
+    if (field === 'dni') value = sanitizeDigits(rawValue, 8);
+    if (field === 'telefono') value = sanitizeDigits(rawValue, 9);
+    setPacienteForm((prev) => ({ ...prev, [field]: value }));
+    if (pacienteErrors[field]) {
+      const nextErr = validatePatientField(field, value);
+      setPacienteErrors((prev) => ({ ...prev, [field]: nextErr || undefined }));
+    }
   };
 
   const medicosFiltrados = especialidadFiltro
@@ -135,12 +227,16 @@ export default function Appointments() {
         method: 'PATCH',
         body: { prioridad: nuevaPrioridad },
       });
-      setSuccess(`Prioridad de la cita #${id} actualizada a ${nuevaPrioridad === 'URGENTE' ? 'Urgente (Triaje prioritario)' : 'Normal'}.`);
+      const msg = `Prioridad de la cita #${id} actualizada a ${nuevaPrioridad === 'URGENTE' ? 'Urgente' : 'Normal'}.`;
+      setSuccess(msg);
+      toast.success(msg);
       setCitas((prev) =>
         prev.map((c) => (c.id === id ? { ...c, prioridad: nuevaPrioridad } : c))
       );
     } catch (err) {
-      setError(err.message || 'Error al cambiar la prioridad de la cita.');
+      const msg = err.message || 'Error al cambiar la prioridad de la cita.';
+      setError(msg);
+      toast.error(msg);
     }
   };
 
@@ -148,23 +244,75 @@ export default function Appointments() {
     e.preventDefault();
     setError('');
     setSuccess('');
+
+    if (!isPaciente && !form.pacienteId) {
+      const msg = 'Selecciona un paciente registrado antes de agendar la cita.';
+      setError(msg);
+      toast.error(msg);
+      return;
+    }
+    if (!form.medicoId || !form.fecha) {
+      const msg = 'Selecciona un médico y la fecha de atención.';
+      setError(msg);
+      toast.error(msg);
+      return;
+    }
+    if (slotsDisponibles.length > 0 && !form.hora) {
+      const msg = 'Selecciona uno de los horarios disponibles del médico.';
+      setError(msg);
+      toast.error(msg);
+      return;
+    }
+    if (slotsDisponibles.length === 0 && !horaManual) {
+      const msg = 'Indica la hora de atención para registrar la cita.';
+      setError(msg);
+      toast.error(msg);
+      return;
+    }
+    if (!form.motivoConsulta.trim()) {
+      const msg = 'Describe brevemente el motivo de la consulta.';
+      setError(msg);
+      toast.error(msg);
+      return;
+    }
+
     setGuardandoCita(true);
     try {
-      const fechaHoraISO = form.hora || `${form.fecha}T09:00:00Z`;
+      const fechaHoraISO =
+        slotsDisponibles.length > 0
+          ? new Date(form.hora).toISOString()
+          : combineLocalDateAndTime(form.fecha, horaManual || '09:00');
       const payload = {
         pacienteId: isPaciente ? null : (form.pacienteId ? Number(form.pacienteId) : null),
         medicoId: Number(form.medicoId),
-        fechaHora: new Date(fechaHoraISO).toISOString(),
+        fechaHora: fechaHoraISO,
         prioridad: isPaciente ? 'NORMAL' : (form.prioridad || 'NORMAL'),
-        motivoConsulta: form.motivoConsulta,
+        motivoConsulta: form.motivoConsulta.trim(),
       };
       await api('/api/citas', { method: 'POST', body: payload });
-      setSuccess('Cita médica programada y confirmada exitosamente.');
+      const msg = 'Cita médica programada y confirmada exitosamente.';
+      setSuccess(msg);
+      toast.success(msg);
       setForm({ pacienteId: '', medicoId: '', fecha: '', hora: '', prioridad: 'NORMAL', motivoConsulta: '' });
+      setEspecialidadFiltro('');
+      setHoraManual('');
       setSlotsDisponibles([]);
+      if (
+        searchParams.get('pacienteId') ||
+        searchParams.get('especialidadId') ||
+        searchParams.get('medicoId') ||
+        searchParams.get('origen')
+      ) {
+        setSearchParams({}, { replace: true });
+      }
+      if (!isPaciente) {
+        setShowFormAgendar(false);
+      }
       cargarDatos();
     } catch (err) {
-      setError(err.message || 'Error al programar la cita.');
+      const msg = err.message || 'Error al programar la cita.';
+      setError(msg);
+      toast.error(msg);
     } finally {
       setGuardandoCita(false);
     }
@@ -174,12 +322,29 @@ export default function Appointments() {
     e.preventDefault();
     setError('');
     setSuccess('');
+
+    const errors = validateFields(pacienteForm, QUICK_PATIENT_FIELDS);
+    if (Object.keys(errors).length > 0) {
+      setPacienteErrors(errors);
+      return;
+    }
+
+    setPacienteErrors({});
     try {
       const nuevo = await api('/api/pacientes', {
         method: 'POST',
-        body: pacienteForm,
+        body: {
+          ...pacienteForm,
+          dni: pacienteForm.dni.trim(),
+          nombres: pacienteForm.nombres.trim(),
+          apellidos: pacienteForm.apellidos.trim(),
+          telefono: pacienteForm.telefono.trim(),
+          correo: pacienteForm.correo.trim().toLowerCase(),
+        },
       });
-      setSuccess(`Paciente ${nuevo.nombres} ${nuevo.apellidos} registrado y admitido exitosamente.`);
+      const msg = `Paciente ${nuevo.nombres} ${nuevo.apellidos} registrado y admitido exitosamente.`;
+      setSuccess(msg);
+      toast.success(msg);
       setShowNuevoPaciente(false);
       setPacienteForm({
         dni: '',
@@ -195,20 +360,34 @@ export default function Appointments() {
       await cargarDatos();
       setForm((prev) => ({ ...prev, pacienteId: nuevo.id }));
     } catch (err) {
-      setError(err.message || 'Error al registrar paciente.');
+      if (err.fields && Object.keys(err.fields).length > 0) {
+        setPacienteErrors(err.fields);
+      }
+      const msg = err.message || 'Error al registrar paciente.';
+      setError(msg);
+      toast.error(msg);
     }
   };
 
-  const cambiarEstado = async (id, nuevoEstado) => {
+  const handleConfirmarCancelacion = async () => {
+    if (!citaParaCancelar) return;
+    setCancelandoCita(true);
     try {
-      await api(`/api/citas/${id}/estado`, {
+      await api(`/api/citas/${citaParaCancelar.id}/estado`, {
         method: 'PATCH',
-        body: { estado: nuevoEstado },
+        body: { estado: 'CANCELADA' },
       });
-      setSuccess(`Estado de la cita #${id} actualizado a ${nuevoEstado}.`);
+      const msg = `Cita #${citaParaCancelar.id} cancelada correctamente.`;
+      setSuccess(msg);
+      toast.success(msg);
+      setCitaParaCancelar(null);
       cargarDatos();
     } catch (err) {
-      setError(err.message || 'Error al actualizar estado.');
+      const msg = err.message || 'Error al cancelar la cita.';
+      setError(msg);
+      toast.error(msg);
+    } finally {
+      setCancelandoCita(false);
     }
   };
 
@@ -218,10 +397,14 @@ export default function Appointments() {
         method: 'PATCH',
         body: { estado: 'CONFIRMADA' },
       });
-      setSuccess(`Check-in confirmado para ${pacienteNombre}. El paciente ingresó a la sala de espera.`);
+      const msg = `Check-in confirmado para ${pacienteNombre}. Ingresó a sala de espera.`;
+      setSuccess(msg);
+      toast.success(msg);
       cargarDatos();
     } catch (err) {
-      setError(err.message || 'Error al confirmar llegada del paciente.');
+      const msg = err.message || 'Error al confirmar llegada del paciente.';
+      setError(msg);
+      toast.error(msg);
     }
   };
 
@@ -269,7 +452,9 @@ export default function Appointments() {
         method: 'PATCH',
         body: { fechaHora: nuevaFechaHora },
       });
-      setSuccess(`Cita #${citaParaReprogramar.id} reprogramada con éxito.`);
+      const msg = `Cita #${citaParaReprogramar.id} reprogramada con éxito.`;
+      setSuccess(msg);
+      toast.success(msg);
       setShowReprogramarModal(false);
       setCitaParaReprogramar(null);
       cargarDatos();
@@ -280,7 +465,7 @@ export default function Appointments() {
     }
   };
 
-  const hoyStr = new Date().toISOString().split('T')[0];
+  const hoyStr = getLocalIsoDate();
 
   const citasFiltradas = citas.filter((c) => {
     if (filtroTexto.trim()) {
@@ -298,10 +483,10 @@ export default function Appointments() {
     }
 
     if (filtroFecha === 'HOY') {
-      const fCita = (c.fechaHora || '').split('T')[0];
+      const fCita = c.fechaHora ? getLocalIsoDate(c.fechaHora) : '';
       if (fCita !== hoyStr) return false;
     } else if (filtroFecha === 'FUTURAS') {
-      const fCita = (c.fechaHora || '').split('T')[0];
+      const fCita = c.fechaHora ? getLocalIsoDate(c.fechaHora) : '';
       if (fCita < hoyStr) return false;
     }
 
@@ -325,22 +510,50 @@ export default function Appointments() {
           </p>
         </div>
 
-        {puedeRegistrarPaciente && (
-          <button
-            type="button"
-            onClick={() => setShowNuevoPaciente(!showNuevoPaciente)}
-            aria-expanded={showNuevoPaciente}
-            className="inline-flex items-center gap-2 px-4 py-2.5 bg-sky-50 border border-sky-300 text-[#006591] hover:bg-sky-100 font-bold text-xs rounded-xl shadow-2xs transition-all self-start min-h-[44px]"
-          >
-            <span className="material-symbols-outlined text-[18px]">person_add</span>
-            {showNuevoPaciente ? 'Ocultar Formulario de Registro' : '+ Registrar Nuevo Paciente'}
-          </button>
+        {(puedeRegistrarPaciente || puedeAgendar) && (
+          <div className="flex flex-wrap items-center gap-2.5 self-start">
+            {puedeRegistrarPaciente && (
+              <button
+                type="button"
+                onClick={() => {
+                  setShowNuevoPaciente((prev) => !prev);
+                  if (!showNuevoPaciente) setShowFormAgendar(false);
+                }}
+                aria-expanded={showNuevoPaciente}
+                className="inline-flex items-center gap-2 px-4 py-2.5 bg-white border border-slate-300 text-slate-700 hover:border-[#006591] hover:text-[#006591] font-bold text-xs rounded-xl shadow-2xs transition-all min-h-[44px] cursor-pointer"
+              >
+                <span className="material-symbols-outlined text-[18px]">person_add</span>
+                {showNuevoPaciente ? 'Ocultar Registro' : 'Nuevo Paciente'}
+              </button>
+            )}
+
+            {puedeAgendar && (
+              <button
+                type="button"
+                onClick={() => {
+                  setShowFormAgendar((prev) => !prev);
+                  if (!showFormAgendar) setShowNuevoPaciente(false);
+                }}
+                aria-expanded={showFormAgendar}
+                className="inline-flex items-center gap-2 px-4 py-2.5 bg-[#006591] hover:bg-[#004d70] text-white font-bold text-xs rounded-xl shadow-sm transition-all min-h-[44px] cursor-pointer"
+              >
+                <span className="material-symbols-outlined text-[18px]">
+                  {showFormAgendar ? 'expand_less' : 'calendar_add_on'}
+                </span>
+                {showFormAgendar
+                  ? 'Ocultar Formulario'
+                  : isPaciente
+                  ? 'Reservar Cita'
+                  : 'Nueva Cita'}
+              </button>
+            )}
+          </div>
         )}
       </div>
 
       {/* Alertas Accesibles */}
       {error && (
-        <div role="alert" aria-live="polite" className="p-4 bg-rose-50 border-l-4 border-rose-600 rounded-r-xl flex items-start gap-3 shadow-xs">
+        <div role="alert" aria-live="polite" className="p-4 bg-rose-50 border border-rose-200 rounded-xl flex items-start gap-3 shadow-xs">
           <span className="material-symbols-outlined text-rose-600 text-[20px] shrink-0 mt-0.5" aria-hidden="true">
             error
           </span>
@@ -349,7 +562,7 @@ export default function Appointments() {
       )}
 
       {success && (
-        <div role="alert" aria-live="polite" className="p-4 bg-emerald-50 border-l-4 border-emerald-600 rounded-r-xl flex items-start gap-3 shadow-xs">
+        <div role="alert" aria-live="polite" className="p-4 bg-emerald-50 border border-emerald-200 rounded-xl flex items-start gap-3 shadow-xs">
           <span className="material-symbols-outlined text-emerald-600 text-[20px] shrink-0 mt-0.5" aria-hidden="true">
             check_circle
           </span>
@@ -370,7 +583,7 @@ export default function Appointments() {
             </h2>
           </div>
 
-          <form onSubmit={handleCrearPaciente} className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <form noValidate onSubmit={handleCrearPaciente} className="grid grid-cols-1 md:grid-cols-3 gap-4">
             <div>
               <label htmlFor="pac-dni" className="text-xs font-bold text-slate-700 block mb-1">
                 DNI (8 dígitos) <span className="text-rose-600" aria-hidden="true">*</span>
@@ -378,14 +591,20 @@ export default function Appointments() {
               <input
                 id="pac-dni"
                 type="text"
+                inputMode="numeric"
                 required
                 maxLength={8}
-                pattern="\d{8}"
+                aria-invalid={Boolean(pacienteErrors.dni)}
                 placeholder="12345678"
                 value={pacienteForm.dni}
-                onChange={(e) => setPacienteForm({ ...pacienteForm, dni: e.target.value })}
-                className="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs bg-white text-slate-900 font-mono focus:border-[#006591] focus:ring-2 focus:ring-[#006591]/20 outline-none"
+                onChange={(e) => handlePacienteFieldChange('dni', e.target.value)}
+                className={`w-full px-3 py-2 border rounded-xl text-xs bg-white text-slate-900 font-mono outline-none ${
+                  pacienteErrors.dni
+                    ? 'border-rose-500 focus:border-rose-600 focus:ring-2 focus:ring-rose-500/20'
+                    : 'border-slate-300 focus:border-[#006591] focus:ring-2 focus:ring-[#006591]/20'
+                }`}
               />
+              {pacienteErrors.dni && <p role="alert" className="mt-1 text-[11px] text-rose-600 font-semibold">{pacienteErrors.dni}</p>}
             </div>
 
             <div>
@@ -396,11 +615,18 @@ export default function Appointments() {
                 id="pac-nombres"
                 type="text"
                 required
+                maxLength={100}
+                aria-invalid={Boolean(pacienteErrors.nombres)}
                 placeholder="Nombres completos"
                 value={pacienteForm.nombres}
-                onChange={(e) => setPacienteForm({ ...pacienteForm, nombres: e.target.value })}
-                className="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs bg-white text-slate-900 focus:border-[#006591] focus:ring-2 focus:ring-[#006591]/20 outline-none"
+                onChange={(e) => handlePacienteFieldChange('nombres', e.target.value)}
+                className={`w-full px-3 py-2 border rounded-xl text-xs bg-white text-slate-900 outline-none ${
+                  pacienteErrors.nombres
+                    ? 'border-rose-500 focus:border-rose-600 focus:ring-2 focus:ring-rose-500/20'
+                    : 'border-slate-300 focus:border-[#006591] focus:ring-2 focus:ring-[#006591]/20'
+                }`}
               />
+              {pacienteErrors.nombres && <p role="alert" className="mt-1 text-[11px] text-rose-600 font-semibold">{pacienteErrors.nombres}</p>}
             </div>
 
             <div>
@@ -411,11 +637,18 @@ export default function Appointments() {
                 id="pac-apellidos"
                 type="text"
                 required
+                maxLength={100}
+                aria-invalid={Boolean(pacienteErrors.apellidos)}
                 placeholder="Apellidos paterno y materno"
                 value={pacienteForm.apellidos}
-                onChange={(e) => setPacienteForm({ ...pacienteForm, apellidos: e.target.value })}
-                className="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs bg-white text-slate-900 focus:border-[#006591] focus:ring-2 focus:ring-[#006591]/20 outline-none"
+                onChange={(e) => handlePacienteFieldChange('apellidos', e.target.value)}
+                className={`w-full px-3 py-2 border rounded-xl text-xs bg-white text-slate-900 outline-none ${
+                  pacienteErrors.apellidos
+                    ? 'border-rose-500 focus:border-rose-600 focus:ring-2 focus:ring-rose-500/20'
+                    : 'border-slate-300 focus:border-[#006591] focus:ring-2 focus:ring-[#006591]/20'
+                }`}
               />
+              {pacienteErrors.apellidos && <p role="alert" className="mt-1 text-[11px] text-rose-600 font-semibold">{pacienteErrors.apellidos}</p>}
             </div>
 
             <div>
@@ -426,10 +659,17 @@ export default function Appointments() {
                 id="pac-fnac"
                 type="date"
                 required
+                max={maxBirthDate}
+                aria-invalid={Boolean(pacienteErrors.fechaNacimiento)}
                 value={pacienteForm.fechaNacimiento}
-                onChange={(e) => setPacienteForm({ ...pacienteForm, fechaNacimiento: e.target.value })}
-                className="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs bg-white text-slate-900 focus:border-[#006591] focus:ring-2 focus:ring-[#006591]/20 outline-none"
+                onChange={(e) => handlePacienteFieldChange('fechaNacimiento', e.target.value)}
+                className={`w-full px-3 py-2 border rounded-xl text-xs bg-white text-slate-900 outline-none ${
+                  pacienteErrors.fechaNacimiento
+                    ? 'border-rose-500 focus:border-rose-600 focus:ring-2 focus:ring-rose-500/20'
+                    : 'border-slate-300 focus:border-[#006591] focus:ring-2 focus:ring-[#006591]/20'
+                }`}
               />
+              {pacienteErrors.fechaNacimiento && <p role="alert" className="mt-1 text-[11px] text-rose-600 font-semibold">{pacienteErrors.fechaNacimiento}</p>}
             </div>
 
             <div>
@@ -439,13 +679,20 @@ export default function Appointments() {
               <input
                 id="pac-tel"
                 type="tel"
+                inputMode="numeric"
                 required
-                pattern="\d{9}"
+                maxLength={9}
+                aria-invalid={Boolean(pacienteErrors.telefono)}
                 placeholder="987654321"
                 value={pacienteForm.telefono}
-                onChange={(e) => setPacienteForm({ ...pacienteForm, telefono: e.target.value })}
-                className="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs bg-white text-slate-900 focus:border-[#006591] focus:ring-2 focus:ring-[#006591]/20 outline-none"
+                onChange={(e) => handlePacienteFieldChange('telefono', e.target.value)}
+                className={`w-full px-3 py-2 border rounded-xl text-xs bg-white text-slate-900 font-mono outline-none ${
+                  pacienteErrors.telefono
+                    ? 'border-rose-500 focus:border-rose-600 focus:ring-2 focus:ring-rose-500/20'
+                    : 'border-slate-300 focus:border-[#006591] focus:ring-2 focus:ring-[#006591]/20'
+                }`}
               />
+              {pacienteErrors.telefono && <p role="alert" className="mt-1 text-[11px] text-rose-600 font-semibold">{pacienteErrors.telefono}</p>}
             </div>
 
             <div>
@@ -456,11 +703,18 @@ export default function Appointments() {
                 id="pac-correo"
                 type="email"
                 required
+                maxLength={100}
+                aria-invalid={Boolean(pacienteErrors.correo)}
                 placeholder="paciente@correo.com"
                 value={pacienteForm.correo}
-                onChange={(e) => setPacienteForm({ ...pacienteForm, correo: e.target.value })}
-                className="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs bg-white text-slate-900 focus:border-[#006591] focus:ring-2 focus:ring-[#006591]/20 outline-none"
+                onChange={(e) => handlePacienteFieldChange('correo', e.target.value)}
+                className={`w-full px-3 py-2 border rounded-xl text-xs bg-white text-slate-900 outline-none ${
+                  pacienteErrors.correo
+                    ? 'border-rose-500 focus:border-rose-600 focus:ring-2 focus:ring-rose-500/20'
+                    : 'border-slate-300 focus:border-[#006591] focus:ring-2 focus:ring-[#006591]/20'
+                }`}
               />
+              {pacienteErrors.correo && <p role="alert" className="mt-1 text-[11px] text-rose-600 font-semibold">{pacienteErrors.correo}</p>}
             </div>
 
             <div className="md:col-span-3 flex justify-end gap-3 pt-2">
@@ -482,37 +736,56 @@ export default function Appointments() {
         </section>
       )}
 
-      {/* Formulario de Agendamiento de Citas (Solo para Pacientes, Recepcionistas y Administradores; el médico no agenda citas) */}
-      {puedeAgendar && (
-        <section aria-labelledby="form-agendar-heading" className="bg-white rounded-2xl border border-slate-200 shadow-xs p-6 space-y-6">
-        <div className="pb-4 border-b border-slate-200">
-          <h2 id="form-agendar-heading" className="text-lg font-bold text-slate-900 flex items-center gap-2">
-            <span className="material-symbols-outlined text-[#006591]">calendar_add_on</span>
-            {isPaciente ? 'Reservar Cita Médica' : 'Agendar Nueva Cita'}
-          </h2>
-          <p className="text-xs text-slate-500 mt-0.5">Completa los campos a continuación para registrar la consulta en la agenda hospitalaria.</p>
+      {/* Formulario de Agendamiento de Citas */}
+      {puedeAgendar && showFormAgendar && (
+        <section aria-labelledby="form-agendar-heading" className="bg-white rounded-2xl border border-slate-200 shadow-xs p-6 space-y-6 animate-in fade-in">
+        <div className="pb-4 border-b border-slate-200 flex items-start justify-between gap-3">
+          <div>
+            <h2 id="form-agendar-heading" className="text-lg font-bold text-slate-900 flex items-center gap-2">
+              <span className="material-symbols-outlined text-[#006591]">calendar_add_on</span>
+              {isPaciente ? 'Reservar Cita Médica' : 'Agendar Nueva Cita'}
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Selecciona especialista, fecha y uno de los horarios libres disponibles.
+            </p>
+          </div>
+          {!isPaciente && (
+            <button
+              type="button"
+              onClick={() => setShowFormAgendar(false)}
+              aria-label="Cerrar panel de nueva cita"
+              className="p-1.5 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer"
+            >
+              <span className="material-symbols-outlined text-[20px]">close</span>
+            </button>
+          )}
         </div>
 
-        <form onSubmit={handleSubmit} className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+        <form noValidate onSubmit={handleSubmit} className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+          {vieneDeAsistenteIA && (
+            <div className="md:col-span-2 lg:col-span-3 p-3.5 rounded-xl bg-[#f0f9ff] border border-sky-200 flex items-center justify-between gap-3 text-xs text-[#004d70]">
+              <div className="flex items-center gap-2">
+                <span className="material-symbols-outlined text-[18px] text-[#006591]" aria-hidden="true">
+                  psychology
+                </span>
+                <span>
+                  <strong>Sugerencia aplicada desde el Asistente IA:</strong> especialidad y motivo de consulta prellenados. Puedes ajustarlos libremente.
+                </span>
+              </div>
+            </div>
+          )}
           {!isPaciente && (
             <div>
               <label htmlFor="select-paciente-cita" className="text-xs font-bold text-slate-700 block mb-1">
                 Paciente <span className="text-rose-600" aria-hidden="true">*</span>
               </label>
-              <select
+              <PatientCombobox
                 id="select-paciente-cita"
-                required
+                pacientes={pacientes}
                 value={form.pacienteId}
-                onChange={(e) => setForm({ ...form, pacienteId: e.target.value })}
-                className="w-full px-3.5 py-2.5 border border-slate-300 rounded-xl text-sm bg-white text-slate-900 focus:border-[#006591] focus:ring-2 focus:ring-[#006591]/20 outline-none"
-              >
-                <option value="">Selecciona paciente registrado...</option>
-                {pacientes.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.nombres} {p.apellidos} (DNI: {p.dni})
-                  </option>
-                ))}
-              </select>
+                required
+                onChange={(pacienteId) => setForm((prev) => ({ ...prev, pacienteId }))}
+              />
             </div>
           )}
 
@@ -523,7 +796,11 @@ export default function Appointments() {
             <select
               id="select-filtro-esp"
               value={especialidadFiltro}
-              onChange={(e) => setEspecialidadFiltro(e.target.value)}
+              onChange={(e) => {
+                setEspecialidadFiltro(e.target.value);
+                setForm((prev) => ({ ...prev, medicoId: '', hora: '' }));
+                setSlotsDisponibles([]);
+              }}
               className="w-full px-3.5 py-2.5 border border-slate-300 rounded-xl text-sm bg-white text-slate-900 focus:border-[#006591] focus:ring-2 focus:ring-[#006591]/20 outline-none"
             >
               <option value="">Todas las especialidades</option>
@@ -563,42 +840,11 @@ export default function Appointments() {
               id="fecha-cita-input"
               type="date"
               required
+              min={hoyStr}
               value={form.fecha}
               onChange={(e) => handleFechaChange(e.target.value)}
               className="w-full px-3.5 py-2.5 border border-slate-300 rounded-xl text-sm bg-white text-slate-900 focus:border-[#006591] focus:ring-2 focus:ring-[#006591]/20 outline-none"
             />
-          </div>
-
-          <div>
-            <label htmlFor="hora-cita-select" className="text-xs font-bold text-slate-700 block mb-1">
-              Horario Disponible {loadingSlots && '(consultando disponibilidad...)'}{' '}
-              <span className="text-rose-600" aria-hidden="true">*</span>
-            </label>
-            {slotsDisponibles.length > 0 ? (
-              <select
-                id="hora-cita-select"
-                required
-                value={form.hora}
-                onChange={(e) => setForm({ ...form, hora: e.target.value })}
-                className="w-full px-3.5 py-2.5 border border-slate-300 rounded-xl text-sm bg-white text-slate-900 focus:border-[#006591] focus:ring-2 focus:ring-[#006591]/20 outline-none"
-              >
-                <option value="">Selecciona horario disponible...</option>
-                {slotsDisponibles.map((s, idx) => (
-                  <option key={idx} value={s}>
-                    {new Date(s).toLocaleTimeString('es-PE', { hour: '2-digit', minute: '2-digit' })}
-                  </option>
-                ))}
-              </select>
-            ) : (
-              <input
-                id="hora-cita-select"
-                type="time"
-                required
-                value={form.hora ? form.hora.substring(11, 16) : ''}
-                onChange={(e) => setForm({ ...form, hora: `${form.fecha}T${e.target.value}:00Z` })}
-                className="w-full px-3.5 py-2.5 border border-slate-300 rounded-xl text-sm bg-white text-slate-900 focus:border-[#006591] focus:ring-2 focus:ring-[#006591]/20 outline-none"
-              />
-            )}
           </div>
 
           {/* Solo recepción o administrador pueden asignar prioridad de triaje; el paciente siempre es NORMAL */}
@@ -618,6 +864,67 @@ export default function Appointments() {
               </select>
             </div>
           )}
+
+          {/* Selector visual de Horarios Disponibles (Chips) */}
+          <div className="md:col-span-2 lg:col-span-3">
+            <span className="text-xs font-bold text-slate-700 block mb-2">
+              Horarios Disponibles <span className="text-rose-600" aria-hidden="true">*</span>
+            </span>
+
+            {!form.medicoId || !form.fecha ? (
+              <div className="p-3.5 rounded-xl bg-slate-50 border border-dashed border-slate-300 text-xs text-slate-500 flex items-center gap-2">
+                <span className="material-symbols-outlined text-[18px] text-slate-400" aria-hidden="true">
+                  schedule
+                </span>
+                Selecciona un médico y una fecha para ver los horarios disponibles en tiempo real.
+              </div>
+            ) : loadingSlots ? (
+              <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
+                {Array.from({ length: 6 }).map((_, idx) => (
+                  <SkeletonBlock key={idx} className="h-9 w-full rounded-xl" />
+                ))}
+              </div>
+            ) : slotsDisponibles.length > 0 ? (
+              <div className="grid grid-cols-3 sm:grid-cols-5 md:grid-cols-6 lg:grid-cols-8 gap-2">
+                {slotsDisponibles.map((slot) => {
+                  const horaTexto = new Date(slot).toLocaleTimeString('es-PE', {
+                    hour: '2-digit',
+                    minute: '2-digit',
+                  });
+                  const isSelected = form.hora === slot;
+                  return (
+                    <button
+                      key={slot}
+                      type="button"
+                      onClick={() => setForm((prev) => ({ ...prev, hora: slot }))}
+                      aria-pressed={isSelected}
+                      className={`px-3 py-2 text-xs font-bold rounded-xl border transition-all cursor-pointer tabular-nums text-center ${
+                        isSelected
+                          ? 'bg-[#006591] text-white border-[#006591] shadow-xs'
+                          : 'bg-white text-slate-700 border-slate-200 hover:border-[#006591]/60 hover:bg-sky-50'
+                      }`}
+                    >
+                      {horaTexto}
+                    </button>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <p className="text-xs text-amber-900 font-medium">
+                  No se encontraron turnos precalculados para esta fecha. Puedes indicar una hora manualmente o elegir otro día:
+                </p>
+                <input
+                  id="hora-cita-select"
+                  type="time"
+                  required
+                  value={horaManual}
+                  onChange={(e) => setHoraManual(e.target.value)}
+                  className="px-3 py-2 border border-amber-300 rounded-xl text-xs bg-white text-slate-900 focus:border-[#006591] focus:ring-2 focus:ring-[#006591]/20 outline-none shrink-0"
+                />
+              </div>
+            )}
+          </div>
 
           <div className="md:col-span-2 lg:col-span-3">
             <label htmlFor="motivo-cita-input" className="text-xs font-bold text-slate-700 block mb-1">
@@ -648,18 +955,24 @@ export default function Appointments() {
       </section>
       )}
 
-      {/* Listado Accesible de Citas Registradas con Filtros de Ventanilla */}
+      {/* Listado Accesible de Citas Registradas */}
       <section aria-labelledby="listado-citas-heading" className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
         <div className="p-6 border-b border-slate-200 space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
             <div>
               <h2 id="listado-citas-heading" className="text-lg font-bold text-slate-900 flex items-center gap-2">
                 <span className="material-symbols-outlined text-[#006591]">calendar_month</span>
-                {isPaciente ? 'Mis Citas Agendadas' : 'Control de Citas y Atención en Ventanilla'}
+                {isPaciente
+                  ? 'Mis Citas Agendadas'
+                  : isMedico
+                  ? 'Mi Agenda de Citas Programadas'
+                  : 'Control de Citas y Atención en Ventanilla'}
               </h2>
               <p className="text-xs text-slate-500 mt-0.5">
                 {isPaciente
                   ? 'Gestiona tus citas médicas programadas, solicita reprogramación de fecha o cancela si no podrás asistir.'
+                  : isMedico
+                  ? 'Visualiza tus citas programadas por fecha, estado o paciente.'
                   : 'Recepción, confirmación de llegada (Check-in en sala), reprogramación y seguimiento de agenda en ventanilla.'}
               </p>
             </div>
@@ -670,7 +983,7 @@ export default function Appointments() {
             </div>
           </div>
 
-          {/* Barra de Filtros Rápidos de Ventanilla */}
+          {/* Barra de Filtros Rápidos */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-2">
             {/* Buscador por DNI o Nombre */}
             <div className="relative sm:col-span-2">
@@ -681,7 +994,13 @@ export default function Appointments() {
                 type="text"
                 value={filtroTexto}
                 onChange={(e) => setFiltroTexto(e.target.value)}
-                placeholder={isPaciente ? "Buscar por médico o N° de cita..." : "Buscar por paciente, DNI, médico o N° cita..."}
+                placeholder={
+                  isPaciente
+                    ? 'Buscar por médico o N° de cita...'
+                    : isMedico
+                    ? 'Buscar por paciente, DNI o N° de cita...'
+                    : 'Buscar por paciente, DNI, médico o N° cita...'
+                }
                 className="w-full pl-10 pr-9 py-2 border border-slate-300 rounded-xl text-xs bg-white text-slate-900 focus:border-[#006591] focus:ring-2 focus:ring-[#006591]/20 outline-none min-h-[38px]"
               />
               {filtroTexto && (
@@ -704,12 +1023,14 @@ export default function Appointments() {
                 onChange={(e) => setFiltroEstado(e.target.value)}
                 className="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs bg-white text-slate-800 font-medium focus:border-[#006591] focus:ring-2 focus:ring-[#006591]/20 outline-none min-h-[38px]"
               >
-                <option value="TODAS">Todos los Estados</option>
-                <option value="PENDIENTE">⏳ Pendientes</option>
-                <option value="CONFIRMADA">✅ Confirmadas (Check-in)</option>
-                <option value="REPROGRAMADA">🔄 Reprogramadas</option>
-                <option value="ATENDIDA">🩺 Atendidas</option>
-                <option value="CANCELADA">❌ Canceladas</option>
+                <option value="TODAS">Todos los estados</option>
+                <option value="PENDIENTE">Pendientes</option>
+                <option value="CONFIRMADA">
+                  {isMedico || isPaciente ? 'Confirmadas (En sala)' : 'Confirmadas (Check-in)'}
+                </option>
+                <option value="REPROGRAMADA">Reprogramadas</option>
+                <option value="ATENDIDA">Atendidas</option>
+                <option value="CANCELADA">Canceladas</option>
               </select>
             </div>
 
@@ -721,15 +1042,148 @@ export default function Appointments() {
                 onChange={(e) => setFiltroFecha(e.target.value)}
                 className="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs bg-white text-slate-800 font-medium focus:border-[#006591] focus:ring-2 focus:ring-[#006591]/20 outline-none min-h-[38px]"
               >
-                <option value="TODAS">Todas las Fechas</option>
-                <option value="HOY">📅 Citas de Hoy</option>
-                <option value="FUTURAS">📆 Citas Próximas</option>
+                <option value="TODAS">Todas las fechas</option>
+                <option value="HOY">Citas de hoy</option>
+                <option value="FUTURAS">Citas próximas</option>
               </select>
             </div>
           </div>
         </div>
 
-        <div className="overflow-x-auto">
+        {/* Vista móvil en tarjetas */}
+        <div className="md:hidden divide-y divide-slate-200">
+          {loading ? (
+            <div className="p-4 space-y-3">
+              {Array.from({ length: 3 }).map((_, idx) => (
+                <div key={idx} className="p-4 rounded-xl border border-slate-200 space-y-2.5">
+                  <SkeletonBlock className="h-4 w-40" />
+                  <SkeletonBlock className="h-3 w-32" />
+                  <SkeletonBlock className="h-8 w-full rounded-lg" />
+                </div>
+              ))}
+            </div>
+          ) : citasFiltradas.length === 0 ? (
+            <div className="py-10 px-4 text-center text-xs text-slate-500 flex flex-col items-center gap-2">
+              <span className="material-symbols-outlined text-3xl text-slate-400">event_busy</span>
+              <p className="font-semibold text-slate-700">
+                {citas.length === 0
+                  ? isPaciente
+                    ? 'No tienes citas agendadas actualmente.'
+                    : 'No hay citas registradas.'
+                  : 'No se encontraron citas con los filtros seleccionados.'}
+              </p>
+              {(filtroTexto || filtroEstado !== 'TODAS' || filtroFecha !== 'TODAS') && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFiltroTexto('');
+                    setFiltroEstado('TODAS');
+                    setFiltroFecha('TODAS');
+                  }}
+                  className="text-xs font-bold text-[#006591] hover:underline cursor-pointer mt-1"
+                >
+                  Restablecer todos los filtros
+                </button>
+              )}
+            </div>
+          ) : (
+            citasFiltradas.map((c) => {
+              const pacDni = pacientes.find((p) => p.id === c.pacienteId)?.dni;
+              const fechaObj = new Date(c.fechaHora);
+              const puedeModificar = c.estado !== 'COMPLETADA' && c.estado !== 'ATENDIDA' && c.estado !== 'CANCELADA';
+              return (
+                <div key={c.id} className="p-4 space-y-3">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="text-sm font-bold text-slate-900 truncate">{c.pacienteNombre}</p>
+                      <p className="text-[11px] text-slate-500 font-mono tabular-nums">
+                        {pacDni ? `DNI ${pacDni} · ` : ''}Cita #{c.id}
+                      </p>
+                    </div>
+                    {renderEstadoBadge(c.estado)}
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2 text-xs bg-slate-50 p-3 rounded-xl border border-slate-100">
+                    <div>
+                      <span className="text-[10px] font-bold uppercase text-slate-400 block">Médico</span>
+                      <span className="font-semibold text-slate-800">{c.medicoNombre}</span>
+                    </div>
+                    <div>
+                      <span className="text-[10px] font-bold uppercase text-slate-400 block">Fecha y hora</span>
+                      <span className="font-semibold text-slate-800 tabular-nums">
+                        {fechaObj.toLocaleString('es-PE', { dateStyle: 'short', timeStyle: 'short' })}
+                      </span>
+                    </div>
+                    <div className="col-span-2">
+                      <span className="text-[10px] font-bold uppercase text-slate-400 block">Motivo</span>
+                      <span className="text-slate-700">{c.motivoConsulta}</span>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <div className="flex items-center gap-1.5">
+                      <span
+                        className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold ${
+                          c.prioridad === 'URGENTE' ? 'bg-rose-100 text-rose-800' : 'bg-sky-100 text-[#006591]'
+                        }`}
+                      >
+                        {c.prioridad}
+                      </span>
+                      {puedeCambiarPrioridad && puedeModificar && (
+                        <button
+                          type="button"
+                          onClick={() => handleCambiarPrioridad(c.id, c.prioridad)}
+                          className="p-1 rounded-md text-slate-500 hover:bg-slate-100 cursor-pointer"
+                          aria-label={`Cambiar prioridad de ${c.pacienteNombre}`}
+                        >
+                          <span className="material-symbols-outlined text-[16px]">swap_horiz</span>
+                        </button>
+                      )}
+                    </div>
+
+                    {puedeModificarCita && (
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        {puedeGestionarVentanilla && (c.estado === 'PENDIENTE' || c.estado === 'REPROGRAMADA') && (
+                          <button
+                            type="button"
+                            onClick={() => handleConfirmarLlegada(c.id, c.pacienteNombre)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold text-emerald-800 bg-emerald-50 border border-emerald-300 rounded-lg cursor-pointer"
+                          >
+                            <span className="material-symbols-outlined text-[15px]">how_to_reg</span>
+                            Check-in
+                          </button>
+                        )}
+                        {puedeModificar && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => abrirModalReprogramar(c)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold text-[#006591] bg-sky-50 border border-sky-300 rounded-lg cursor-pointer"
+                            >
+                              <span className="material-symbols-outlined text-[15px]">edit_calendar</span>
+                              Reprogramar
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setCitaParaCancelar(c)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold text-rose-700 bg-rose-50 border border-rose-300 rounded-lg cursor-pointer"
+                            >
+                              <span className="material-symbols-outlined text-[15px]">event_busy</span>
+                              Cancelar
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </div>
+
+        {/* Vista escritorio en tabla */}
+        <div className="hidden md:block overflow-x-auto">
           <table className="w-full text-left text-sm border-collapse">
             <caption className="sr-only">Listado de citas programadas del paciente o del centro clínico</caption>
             <thead className="bg-slate-100/80 text-xs font-bold uppercase tracking-wider text-slate-700 border-b border-slate-200">
@@ -740,22 +1194,19 @@ export default function Appointments() {
                 <th scope="col" className="py-3 px-4">Prioridad</th>
                 <th scope="col" className="py-3 px-4">Estado</th>
                 <th scope="col" className="py-3 px-4">Motivo</th>
-                <th scope="col" className="py-3 px-4 text-right">Acciones de Ventanilla</th>
+                {puedeModificarCita && (
+                  <th scope="col" className="py-3 px-4 text-right">
+                    {isPaciente ? 'Acciones' : 'Acciones de Ventanilla'}
+                  </th>
+                )}
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200">
               {loading ? (
-                <tr>
-                  <td colSpan="7" className="py-8 text-center text-xs text-slate-500">
-                    <div className="flex items-center justify-center gap-2">
-                      <span className="material-symbols-outlined animate-spin text-[#006591]">progress_activity</span>
-                      Cargando citas...
-                    </div>
-                  </td>
-                </tr>
+                <TableSkeletonRows rows={5} columns={puedeModificarCita ? 7 : 6} />
               ) : citasFiltradas.length === 0 ? (
                 <tr>
-                  <td colSpan="7" className="py-10 text-center text-xs text-slate-500">
+                  <td colSpan={puedeModificarCita ? 7 : 6} className="py-10 text-center text-xs text-slate-500">
                     <div className="flex flex-col items-center justify-center gap-2">
                       <span className="material-symbols-outlined text-3xl text-slate-400">event_busy</span>
                       <p className="font-semibold text-slate-700">
@@ -783,7 +1234,6 @@ export default function Appointments() {
                 citasFiltradas.map((c) => {
                   const pacDni = pacientes.find((p) => p.id === c.pacienteId)?.dni;
                   const fechaObj = new Date(c.fechaHora);
-                  const esPasada = fechaObj < new Date();
                   const puedeModificar = c.estado !== 'COMPLETADA' && c.estado !== 'ATENDIDA' && c.estado !== 'CANCELADA';
 
                   return (
@@ -791,12 +1241,12 @@ export default function Appointments() {
                       <td className="py-3.5 px-4 font-bold text-slate-900">
                         <span className="block leading-tight">{c.pacienteNombre}</span>
                         {pacDni && (
-                          <span className="text-[11px] text-slate-500 font-mono font-normal">DNI: {pacDni}</span>
+                          <span className="text-[11px] text-slate-500 font-mono font-normal tabular-nums">DNI: {pacDni}</span>
                         )}
-                        <span className="text-[10px] text-slate-400 font-mono block">Cita #{c.id}</span>
+                        <span className="text-[10px] text-slate-400 font-mono block tabular-nums">Cita #{c.id}</span>
                       </td>
                       <td className="py-3.5 px-4 text-xs font-medium text-slate-700">{c.medicoNombre}</td>
-                      <td className="py-3.5 px-4 text-xs font-semibold text-slate-800">
+                      <td className="py-3.5 px-4 text-xs font-semibold text-slate-800 tabular-nums">
                         <div className="flex items-center gap-1.5">
                           <span className="material-symbols-outlined text-[16px] text-slate-400">schedule</span>
                           <span>
@@ -826,97 +1276,68 @@ export default function Appointments() {
                           )}
                         </div>
                       </td>
-                      <td className="py-3.5 px-4">
-                        {c.estado === 'COMPLETADA' || c.estado === 'ATENDIDA' ? (
-                          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-200">
-                            <span className="material-symbols-outlined text-[13px]">check_circle</span>
-                            Atendida
-                          </span>
-                        ) : c.estado === 'CONFIRMADA' ? (
-                          <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-sky-100 text-[#006591] border border-sky-200">
-                            <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
-                            Confirmada (En sala)
-                          </span>
-                        ) : c.estado === 'REPROGRAMADA' ? (
-                          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-purple-100 text-purple-800 border border-purple-200">
-                            <span className="material-symbols-outlined text-[13px]">update</span>
-                            Reprogramada
-                          </span>
-                        ) : c.estado === 'CANCELADA' ? (
-                          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-rose-100 text-rose-700 border border-rose-200">
-                            <span className="material-symbols-outlined text-[13px]">cancel</span>
-                            Cancelada
-                          </span>
-                        ) : (
-                          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-100 text-amber-800 border border-amber-200">
-                            <span className="material-symbols-outlined text-[13px]">hourglass_empty</span>
-                            Pendiente
-                          </span>
-                        )}
-                      </td>
+                      <td className="py-3.5 px-4">{renderEstadoBadge(c.estado)}</td>
                       <td className="py-3.5 px-4 text-xs text-slate-600 max-w-[200px] truncate" title={c.motivoConsulta}>
                         {c.motivoConsulta}
                       </td>
-                      <td className="py-3.5 px-4 text-right">
-                        <div className="flex items-center justify-end gap-1.5 flex-wrap">
-                          {/* Botón de Check-in (Solo Recepcionista o Admin en citas pendientes o reprogramadas) */}
-                          {!isPaciente && (c.estado === 'PENDIENTE' || c.estado === 'REPROGRAMADA') && (
-                            <button
-                              type="button"
-                              onClick={() => handleConfirmarLlegada(c.id, c.pacienteNombre)}
-                              title="Marcar llegada del paciente en ventanilla e ingresarlo a sala de espera"
-                              className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 rounded-lg transition-colors cursor-pointer min-h-[32px]"
-                            >
-                              <span className="material-symbols-outlined text-[15px] text-emerald-600">how_to_reg</span>
-                              <span>Check-in</span>
-                            </button>
-                          )}
+                      {puedeModificarCita && (
+                        <td className="py-3.5 px-4 text-right">
+                          <div className="flex items-center justify-end gap-1.5 flex-wrap">
+                            {/* Botón de Check-in (Solo Recepcionista o Admin en citas pendientes o reprogramadas) */}
+                            {puedeGestionarVentanilla && (c.estado === 'PENDIENTE' || c.estado === 'REPROGRAMADA') && (
+                              <button
+                                type="button"
+                                onClick={() => handleConfirmarLlegada(c.id, c.pacienteNombre)}
+                                title="Marcar llegada del paciente en ventanilla e ingresarlo a sala de espera"
+                                className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 rounded-lg transition-colors cursor-pointer min-h-[32px]"
+                              >
+                                <span className="material-symbols-outlined text-[15px] text-emerald-600">how_to_reg</span>
+                                <span>Check-in</span>
+                              </button>
+                            )}
 
-                          {/* Botón de Reprogramar (Paciente, Recepcionista, Admin) */}
-                          {puedeModificar && (
-                            <button
-                              type="button"
-                              onClick={() => abrirModalReprogramar(c)}
-                              title="Reprogramar fecha u horario de la cita"
-                              className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold text-[#006591] bg-sky-50 hover:bg-sky-100 border border-sky-300 rounded-lg transition-colors cursor-pointer min-h-[32px]"
-                            >
-                              <span className="material-symbols-outlined text-[15px]">edit_calendar</span>
-                              <span>Reprogramar</span>
-                            </button>
-                          )}
+                            {/* Botón de Reprogramar (Paciente, Recepcionista, Admin) */}
+                            {puedeModificar && (
+                              <button
+                                type="button"
+                                onClick={() => abrirModalReprogramar(c)}
+                                title="Reprogramar fecha u horario de la cita"
+                                className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold text-[#006591] bg-sky-50 hover:bg-sky-100 border border-sky-300 rounded-lg transition-colors cursor-pointer min-h-[32px]"
+                              >
+                                <span className="material-symbols-outlined text-[15px]">edit_calendar</span>
+                                <span>Reprogramar</span>
+                              </button>
+                            )}
 
-                          {/* Botón de Cancelar Cita */}
-                          {puedeModificar && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                if (window.confirm(`¿Estás seguro de cancelar la cita de ${c.pacienteNombre}?`)) {
-                                  cambiarEstado(c.id, 'CANCELADA');
-                                }
-                              }}
-                              title="Cancelar cita médica"
-                              className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-300 rounded-lg transition-colors cursor-pointer min-h-[32px]"
-                            >
-                              <span className="material-symbols-outlined text-[15px]">event_busy</span>
-                              <span>Cancelar</span>
-                            </button>
-                          )}
+                            {/* Botón de Cancelar Cita */}
+                            {puedeModificar && (
+                              <button
+                                type="button"
+                                onClick={() => setCitaParaCancelar(c)}
+                                title="Cancelar cita médica"
+                                className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-300 rounded-lg transition-colors cursor-pointer min-h-[32px]"
+                              >
+                                <span className="material-symbols-outlined text-[15px]">event_busy</span>
+                                <span>Cancelar</span>
+                              </button>
+                            )}
 
-                          {/* Etiqueta informativa cuando ya no es modificable */}
-                          {(c.estado === 'COMPLETADA' || c.estado === 'ATENDIDA') && (
-                            <span className="text-[11px] text-emerald-700 font-semibold flex items-center gap-1">
-                              <span className="material-symbols-outlined text-[15px]">task_alt</span>
-                              Atención finalizada
-                            </span>
-                          )}
+                            {/* Etiqueta informativa cuando ya no es modificable */}
+                            {(c.estado === 'COMPLETADA' || c.estado === 'ATENDIDA') && (
+                              <span className="text-[11px] text-emerald-700 font-semibold flex items-center gap-1">
+                                <span className="material-symbols-outlined text-[15px]">task_alt</span>
+                                Atención finalizada
+                              </span>
+                            )}
 
-                          {c.estado === 'CANCELADA' && (
-                            <span className="text-[11px] text-slate-400 italic">
-                              Sin acciones
-                            </span>
-                          )}
-                        </div>
-                      </td>
+                            {c.estado === 'CANCELADA' && (
+                              <span className="text-[11px] text-slate-400 italic">
+                                Sin acciones
+                              </span>
+                            )}
+                          </div>
+                        </td>
+                      )}
                     </tr>
                   );
                 })
@@ -927,53 +1348,39 @@ export default function Appointments() {
       </section>
 
       {/* Modal Accesible de Reprogramación de Cita */}
-      {showReprogramarModal && citaParaReprogramar && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="modal-reprogramar-title"
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs animate-in fade-in duration-150"
-        >
-          <div className="bg-white rounded-2xl shadow-xl border border-slate-200 w-full max-w-lg p-6 space-y-5">
-            {/* Header del Modal */}
-            <div className="flex items-start justify-between pb-3 border-b border-slate-200">
-              <div>
-                <h3 id="modal-reprogramar-title" className="text-base font-bold text-slate-900 flex items-center gap-2">
-                  <span className="material-symbols-outlined text-[#006591]">edit_calendar</span>
-                  Reprogramar Cita Médica
-                </h3>
-                <p className="text-xs text-slate-600 mt-1">
-                  Paciente: <span className="font-bold text-slate-800">{citaParaReprogramar.pacienteNombre}</span>
-                </p>
-                <p className="text-xs text-slate-500">
-                  Médico: <span className="font-medium text-slate-700">{citaParaReprogramar.medicoNombre}</span>
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => {
-                  setShowReprogramarModal(false);
-                  setCitaParaReprogramar(null);
-                  setReprogError('');
-                }}
-                className="text-slate-400 hover:text-slate-600 p-1 rounded-lg transition-colors cursor-pointer"
-                aria-label="Cerrar modal de reprogramación"
-              >
-                <span className="material-symbols-outlined text-[20px]">close</span>
-              </button>
-            </div>
-
+      <Modal
+        open={Boolean(showReprogramarModal && citaParaReprogramar)}
+        onClose={() => {
+          setShowReprogramarModal(false);
+          setCitaParaReprogramar(null);
+          setReprogError('');
+        }}
+        title="Reprogramar Cita Médica"
+        subtitle={
+          citaParaReprogramar
+            ? `${citaParaReprogramar.pacienteNombre} · ${citaParaReprogramar.medicoNombre}`
+            : ''
+        }
+        icon="edit_calendar"
+        size="lg"
+        titleId="modal-reprogramar-title"
+      >
+        {citaParaReprogramar && (
+          <div className="space-y-5">
             {/* Ficha del Horario Actual */}
-            <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl text-xs flex items-center justify-between">
+            <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl text-xs flex items-center justify-between gap-2 flex-wrap">
               <span className="text-slate-500 font-medium">Horario actual registrado:</span>
               <span className="font-bold text-slate-800 flex items-center gap-1">
                 <span className="material-symbols-outlined text-[15px] text-slate-400">schedule</span>
-                {new Date(citaParaReprogramar.fechaHora).toLocaleString('es-PE', { dateStyle: 'long', timeStyle: 'short' })}
+                {new Date(citaParaReprogramar.fechaHora).toLocaleString('es-PE', {
+                  dateStyle: 'long',
+                  timeStyle: 'short',
+                })}
               </span>
             </div>
 
             {reprogError && (
-              <div role="alert" className="p-3 bg-rose-50 border-l-4 border-rose-600 rounded-r-xl text-xs text-rose-800 font-medium">
+              <div role="alert" className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-800 font-medium">
                 {reprogError}
               </div>
             )}
@@ -1029,7 +1436,7 @@ export default function Appointments() {
                               setReprogHora(slot);
                               setReprogError('');
                             }}
-                            className={`px-3 py-2 text-xs font-bold rounded-xl transition-all border cursor-pointer text-center ${
+                            className={`px-3 py-2 text-xs font-bold rounded-xl transition-all border cursor-pointer text-center tabular-nums ${
                               esSeleccionado
                                 ? 'bg-[#006591] text-white border-[#006591] shadow-xs'
                                 : 'bg-white hover:bg-sky-50 text-slate-700 border-slate-200'
@@ -1068,8 +1475,25 @@ export default function Appointments() {
               </div>
             </form>
           </div>
-        </div>
-      )}
+        )}
+      </Modal>
+
+      {/* Confirmación de Cancelación de Cita */}
+      <ConfirmDialog
+        open={Boolean(citaParaCancelar)}
+        onClose={() => setCitaParaCancelar(null)}
+        onConfirm={handleConfirmarCancelacion}
+        title="Cancelar Cita Médica"
+        subtitle={citaParaCancelar ? `Cita #${citaParaCancelar.id} · ${citaParaCancelar.pacienteNombre}` : ''}
+        message={
+          citaParaCancelar
+            ? `¿Estás seguro de que deseas cancelar la cita de ${citaParaCancelar.pacienteNombre} con ${citaParaCancelar.medicoNombre}? El horario quedará liberado.`
+            : ''
+        }
+        confirmLabel="Sí, cancelar cita"
+        variant="danger"
+        loading={cancelandoCita}
+      />
     </div>
   );
 }

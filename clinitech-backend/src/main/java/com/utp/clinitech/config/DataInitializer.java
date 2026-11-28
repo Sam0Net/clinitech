@@ -3,18 +3,16 @@ package com.utp.clinitech.config;
 import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
 import org.springframework.core.annotation.Order;
-import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 import com.utp.clinitech.dao.EspecialidadDAO;
-import com.utp.clinitech.dao.UsuarioDAO;
 import com.utp.clinitech.model.Especialidad;
-import com.utp.clinitech.model.Usuario;
-import com.utp.clinitech.model.enums.RolUsuario;
 
 /**
- * Inicializador base: asegura el catálogo de especialidades y la cuenta de administrador inicial.
- * Los datos operativos (médicos, pacientes, citas) se crean exclusivamente desde el frontend.
+ * Inicializador base: asegura el catálogo de especialidades y la cuenta de
+ * administrador inicial.
+ * Los datos operativos (médicos, pacientes, citas) se crean exclusivamente
+ * desde el frontend.
  */
 @Component
 @Order(10)

@@ -5,5 +5,5 @@ import jakarta.validation.constraints.NotNull;
 
 // DTO para solicitar el cambio de nivel de prioridad (triaje) de una cita médica.
 public record CambiarPrioridadCitaRequest(
-    @NotNull PrioridadCita prioridad) {
+    @NotNull(message = "La prioridad de triaje es obligatoria") PrioridadCita prioridad) {
 }
