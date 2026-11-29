@@ -4,8 +4,13 @@ import { api } from '../api';
 import { SkeletonBlock } from '../components/Skeleton';
 import { useToast } from '../components/ToastProvider';
 import {
+  ALLOWED_IMAGE_ACCEPT,
+  MAX_IMAGE_SIZE_MB,
+  validateAndSanitizeImage,
+} from '../utils/imageSecurity';
+import {
   classifyImageElement,
-  getConfidenceLevel,
+  evaluatePredictionValidity,
   getSpecialtyMeta,
   loadTriageModel,
   matchSpecialtyByLabel,
@@ -118,9 +123,12 @@ export default function AiAssistant() {
   }, [previewUrl]);
 
   const topPrediction = predictions[0] || null;
-  const matchedSpecialty = topPrediction
-    ? matchSpecialtyByLabel(topPrediction.label, especialidades)
-    : null;
+  const predictionValidation = topPrediction ? evaluatePredictionValidity(predictions) : null;
+  const isPredictionAccepted = Boolean(predictionValidation?.accepted);
+  const matchedSpecialty =
+    topPrediction && isPredictionAccepted
+      ? matchSpecialtyByLabel(topPrediction.label, especialidades)
+      : null;
 
   useEffect(() => {
     let active = true;
@@ -151,17 +159,22 @@ export default function AiAssistant() {
     ? medicos.filter((m) => m.especialidad?.id === matchedSpecialty.id)
     : [];
 
-  const handleSelectFile = (file) => {
+  const handleSelectFile = async (file) => {
     if (!file) return;
-    if (!file.type.startsWith('image/')) {
-      setInferenceError('Selecciona un archivo de imagen válido (JPG, PNG o WebP).');
-      toast.error('Formato no compatible. Sube una imagen clínica en JPG, PNG o WebP.');
-      return;
-    }
     setInferenceError('');
     setPredictions([]);
-    setFileName(file.name);
-    setPreviewUrl(URL.createObjectURL(file));
+    try {
+      const sanitized = await validateAndSanitizeImage(file);
+      setFileName(file.name);
+      setPreviewUrl(sanitized.previewUrl);
+    } catch (err) {
+      const msg = err.message || 'El archivo seleccionado no superó las validaciones de seguridad.';
+      setInferenceError(msg);
+      toast.error(msg);
+      if (fileInputRef.current) {
+        fileInputRef.current.value = '';
+      }
+    }
   };
 
   const ejecutarClasificacion = async (element) => {
@@ -263,7 +276,6 @@ export default function AiAssistant() {
     }
   };
 
-  const confidenceInfo = topPrediction ? getConfidenceLevel(topPrediction.probability) : null;
   const topMeta = topPrediction ? getSpecialtyMeta(topPrediction.label) : null;
 
   return (
@@ -407,7 +419,7 @@ export default function AiAssistant() {
               <input
                 ref={fileInputRef}
                 type="file"
-                accept="image/*"
+                accept={ALLOWED_IMAGE_ACCEPT}
                 className="hidden"
                 onChange={(e) => handleSelectFile(e.target.files?.[0])}
               />
@@ -448,7 +460,7 @@ export default function AiAssistant() {
                     Arrastra una imagen aquí o haz clic para seleccionar
                   </p>
                   <p className="text-xs text-slate-500 mt-1">
-                    JPG, PNG o WebP · Procesamiento 100% local en tu navegador
+                    Solo JPG, PNG o WebP (máx. {MAX_IMAGE_SIZE_MB} MB) · Validación de firma binaria (SVG bloqueado)
                   </p>
                 </div>
               ) : (
@@ -585,11 +597,11 @@ export default function AiAssistant() {
                 Especialidad recomendada, probabilidades por clase y red de interconsultas.
               </p>
             </div>
-            {topPrediction && confidenceInfo && (
+            {topPrediction && predictionValidation && (
               <span
-                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold border ${confidenceInfo.badgeClass}`}
+                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold border ${predictionValidation.badgeClass}`}
               >
-                {confidenceInfo.label}
+                {predictionValidation.badgeLabel}
               </span>
             )}
           </div>
@@ -647,81 +659,116 @@ export default function AiAssistant() {
             </div>
           ) : (
             <div className="space-y-5" aria-live="polite">
-              {/* Tarjeta principal de especialidad sugerida */}
-              <div className="rounded-2xl bg-gradient-to-br from-[#f0f9ff] to-white border border-sky-200/90 p-5 space-y-4">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                  <div className="flex items-start gap-3.5">
-                    <div className="w-12 h-12 rounded-2xl bg-[#006591] text-white flex items-center justify-center shadow-xs shrink-0">
-                      <span className="material-symbols-outlined text-[26px]" aria-hidden="true">
-                        {topMeta?.icon || 'medical_services'}
+              {/* Tarjeta principal: aprobada o bloqueada por baja confianza / ambigüedad */}
+              {!isPredictionAccepted ? (
+                <div className="rounded-2xl bg-rose-50/80 border border-rose-200 p-5 space-y-3">
+                  <div className="flex items-start gap-3">
+                    <div className="w-11 h-11 rounded-2xl bg-rose-100 text-rose-700 flex items-center justify-center shrink-0">
+                      <span className="material-symbols-outlined text-[24px]" aria-hidden="true">
+                        gpp_maybe
                       </span>
                     </div>
-                    <div>
-                      <span className="text-[11px] font-bold uppercase tracking-wider text-[#006591]">
-                        Especialidad sugerida
+                    <div className="space-y-1">
+                      <span className="text-[11px] font-bold uppercase tracking-wider text-rose-700">
+                        Derivación bloqueada por seguridad
                       </span>
-                      <h3 className="text-xl font-extrabold text-slate-900 leading-tight mt-0.5">
-                        {matchedSpecialty?.nombre || topMeta?.canonicalName || topPrediction.label}
+                      <h3 className="text-base font-extrabold text-slate-900">
+                        Imagen no reconocida como estudio clínico válido
                       </h3>
-                      <p className="text-xs text-slate-600 mt-1">
-                        {matchedSpecialty?.descripcion || topMeta?.summary}
+                      <p className="text-xs text-slate-700 leading-relaxed">
+                        {predictionValidation?.reason}
                       </p>
                     </div>
                   </div>
-
-                  <div className="sm:text-right shrink-0">
-                    <div className="text-3xl font-extrabold text-[#006591] tabular-nums leading-none">
-                      {(topPrediction.probability * 100).toFixed(1)}%
-                    </div>
-                    <p className="text-[11px] text-slate-500 font-medium mt-1">Confianza del modelo</p>
-                  </div>
-                </div>
-
-                <p className="text-xs text-slate-600 bg-white/80 border border-slate-200/80 rounded-xl px-3.5 py-2.5">
-                  <strong>Orientación:</strong> {confidenceInfo?.description}
-                </p>
-
-                {/* Acciones contextuales según rol */}
-                <div className="flex flex-wrap gap-2.5 pt-1">
-                  {puedeAgendar && matchedSpecialty && (
+                  <div className="flex flex-wrap gap-2 pt-1">
                     <button
                       type="button"
-                      onClick={() => irAAgendarCita(matchedSpecialty)}
-                      className="inline-flex items-center gap-2 px-4 py-2.5 bg-[#006591] hover:bg-[#004d70] text-white font-bold text-xs rounded-xl shadow-sm transition-colors min-h-[44px] cursor-pointer"
+                      onClick={() => fileInputRef.current?.click()}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 bg-white border border-rose-300 hover:border-rose-500 text-rose-800 font-bold text-xs rounded-xl transition-colors min-h-[40px] cursor-pointer"
                     >
-                      <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
-                        calendar_add_on
+                      <span className="material-symbols-outlined text-[17px]" aria-hidden="true">
+                        upload_file
                       </span>
-                      Agendar cita en {matchedSpecialty.nombre}
+                      Subir otro estudio clínico
                     </button>
-                  )}
+                  </div>
+                </div>
+              ) : (
+                <div className="rounded-2xl bg-gradient-to-br from-[#f0f9ff] to-white border border-sky-200/90 p-5 space-y-4">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                    <div className="flex items-start gap-3.5">
+                      <div className="w-12 h-12 rounded-2xl bg-[#006591] text-white flex items-center justify-center shadow-xs shrink-0">
+                        <span className="material-symbols-outlined text-[26px]" aria-hidden="true">
+                          {topMeta?.icon || 'medical_services'}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-[11px] font-bold uppercase tracking-wider text-[#006591]">
+                          Especialidad sugerida
+                        </span>
+                        <h3 className="text-xl font-extrabold text-slate-900 leading-tight mt-0.5">
+                          {matchedSpecialty?.nombre || topMeta?.canonicalName || topPrediction.label}
+                        </h3>
+                        <p className="text-xs text-slate-600 mt-1">
+                          {matchedSpecialty?.descripcion || topMeta?.summary}
+                        </p>
+                      </div>
+                    </div>
 
-                  {isMedico && (
-                    <>
+                    <div className="sm:text-right shrink-0">
+                      <div className="text-3xl font-extrabold text-[#006591] tabular-nums leading-none">
+                        {(topPrediction.probability * 100).toFixed(1)}%
+                      </div>
+                      <p className="text-[11px] text-slate-500 font-medium mt-1">Confianza del modelo</p>
+                    </div>
+                  </div>
+
+                  <p className="text-xs text-slate-600 bg-white/80 border border-slate-200/80 rounded-xl px-3.5 py-2.5">
+                    <strong>Orientación:</strong> {predictionValidation?.reason}
+                  </p>
+
+                  {/* Acciones contextuales según rol */}
+                  <div className="flex flex-wrap gap-2.5 pt-1">
+                    {puedeAgendar && matchedSpecialty && (
                       <button
                         type="button"
-                        onClick={copiarResumenClinico}
+                        onClick={() => irAAgendarCita(matchedSpecialty)}
                         className="inline-flex items-center gap-2 px-4 py-2.5 bg-[#006591] hover:bg-[#004d70] text-white font-bold text-xs rounded-xl shadow-sm transition-colors min-h-[44px] cursor-pointer"
                       >
                         <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
-                          content_copy
+                          calendar_add_on
                         </span>
-                        Copiar resumen para consulta
+                        Agendar cita en {matchedSpecialty.nombre}
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => navigate('/history')}
-                        className="inline-flex items-center gap-2 px-4 py-2.5 bg-white border border-slate-300 hover:border-[#006591] hover:text-[#006591] text-slate-700 font-bold text-xs rounded-xl transition-colors min-h-[44px] cursor-pointer"
-                      >
-                        <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
-                          history_edu
-                        </span>
-                        Ir a Ficha Clínica
-                      </button>
-                    </>
-                  )}
+                    )}
+
+                    {isMedico && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={copiarResumenClinico}
+                          className="inline-flex items-center gap-2 px-4 py-2.5 bg-[#006591] hover:bg-[#004d70] text-white font-bold text-xs rounded-xl shadow-sm transition-colors min-h-[44px] cursor-pointer"
+                        >
+                          <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                            content_copy
+                          </span>
+                          Copiar resumen para consulta
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => navigate('/history')}
+                          className="inline-flex items-center gap-2 px-4 py-2.5 bg-white border border-slate-300 hover:border-[#006591] hover:text-[#006591] text-slate-700 font-bold text-xs rounded-xl transition-colors min-h-[44px] cursor-pointer"
+                        >
+                          <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                            history_edu
+                          </span>
+                          Ir a Ficha Clínica
+                        </button>
+                      </>
+                    )}
+                  </div>
                 </div>
-              </div>
+              )}
 
               {/* Desglose de probabilidades */}
               <div className="space-y-2.5">

@@ -9,8 +9,12 @@ async function getTf() {
 
 export const DEFAULT_MODEL_BASE_URL = '/models/triaje';
 export const CUSTOM_MODEL_STORAGE_KEY = 'clinitech_ia_model_url';
-export const HIGH_CONFIDENCE_THRESHOLD = 0.7;
+export const HIGH_CONFIDENCE_THRESHOLD = 0.72;
 export const MODERATE_CONFIDENCE_THRESHOLD = 0.45;
+export const MIN_TOP2_MARGIN = 0.25;
+export const MAX_NORMALIZED_ENTROPY = 0.65;
+
+const NEGATIVE_CLASS_TERMS = ['no medico', 'no clinico', 'invalido', 'otros', 'otro', 'background', 'fondo'];
 
 const SPECIALTY_METADATA = {
   traumatologia: {
@@ -101,6 +105,80 @@ export function matchSpecialtyByLabel(label, especialidades = []) {
     ) ||
     null
   );
+}
+
+export function isNegativeClassLabel(label) {
+  const normalized = normalizeText(label);
+  return NEGATIVE_CLASS_TERMS.some((term) => normalized === term || normalized.includes(term));
+}
+
+export function evaluatePredictionValidity(predictions = []) {
+  if (!Array.isArray(predictions) || predictions.length === 0) {
+    return {
+      accepted: false,
+      reason: 'Sin predicciones disponibles.',
+      badgeLabel: 'Sin resultado',
+      badgeClass: 'bg-slate-100 text-slate-700 border-slate-200',
+    };
+  }
+
+  const top1 = predictions[0];
+  const top2 = predictions[1];
+  const confidence = Number(top1?.probability || 0);
+  const margin = confidence - Number(top2?.probability || 0);
+
+  if (isNegativeClassLabel(top1.label)) {
+    return {
+      accepted: false,
+      reason:
+        'La imagen fue clasificada como contenido no clínico. Sube un estudio médico válido (radiografía, lesión dermatológica o ECG).',
+      badgeLabel: 'No es estudio clínico',
+      badgeClass: 'bg-rose-100 text-rose-700 border-rose-200',
+      confidence,
+      margin,
+    };
+  }
+
+  let entropy = 0;
+  if (predictions.length > 1) {
+    const rawEntropy = predictions.reduce((acc, item) => {
+      const p = Number(item.probability || 0);
+      return p > 1e-6 ? acc - p * Math.log(p) : acc;
+    }, 0);
+    entropy = rawEntropy / Math.log(predictions.length);
+  }
+
+  if (confidence < HIGH_CONFIDENCE_THRESHOLD) {
+    return {
+      accepted: false,
+      reason: `La confianza obtenida (${(confidence * 100).toFixed(1)}%) está por debajo del umbral clínico mínimo (${Math.round(HIGH_CONFIDENCE_THRESHOLD * 100)}%). La imagen podría no corresponder a un estudio médico admitido o tener poca nitidez.`,
+      badgeLabel: 'Confianza insuficiente',
+      badgeClass: 'bg-rose-100 text-rose-700 border-rose-200',
+      confidence,
+      margin,
+    };
+  }
+
+  if (margin < MIN_TOP2_MARGIN || entropy > MAX_NORMALIZED_ENTROPY) {
+    return {
+      accepted: false,
+      reason:
+        'El modelo detectó señales ambiguas entre múltiples especialidades. Para evitar una derivación incorrecta, sube una imagen más clara o verifica que corresponda a un estudio clínico admitido.',
+      badgeLabel: 'Resultado ambiguo',
+      badgeClass: 'bg-amber-100 text-amber-800 border-amber-200',
+      confidence,
+      margin,
+    };
+  }
+
+  return {
+    accepted: true,
+    reason: 'El patrón visual coincide con alta seguridad con esta especialidad.',
+    badgeLabel: 'Alta confianza',
+    badgeClass: 'bg-emerald-100 text-emerald-800 border-emerald-200',
+    confidence,
+    margin,
+  };
 }
 
 export function getConfidenceLevel(probability) {
